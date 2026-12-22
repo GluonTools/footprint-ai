@@ -14,6 +14,9 @@ central / high), the data centre's overhead, the grid's carbon intensity
 
 Only the token counts are read, never the conversations. Python 3.9+,
 standard library only.
+
+Copyright (C) 2026 The footprint-ai contributors. Licensed under the GNU GPL,
+version 3 or later (see LICENSE). This program comes with ABSOLUTELY NO WARRANTY.
 """
 
 from __future__ import annotations
@@ -215,36 +218,95 @@ def group(replies: list[dict], by: str) -> dict[str, list[dict]]:
 
 # ---------- the ledger: what was counted, kept in the repository ----------
 #
-# .footprint-ai/ledger.json holds, per session and model, the replies and
-# tokens counted, with the session's first and last day. No prompts, no code,
-# no paths, no user name, no times of day. Sessions deleted from this machine
-# stay in it; sessions found again are merged (each count only grows).
-# "manual" holds usage added by hand (another assistant, claude.ai…).
+# .footprint-ai/ledger.json, in one of two forms:
+#   summary (the default): per machine, its totals per model, the time of the
+#     last reply it counted ("through": the next run adds only later replies)
+#     and a hash chain of what it counted ("digest"). No sessions, no days.
+#   sessions (--detail sessions): per session and model, the replies and tokens,
+#     with the session's first and last day. Sessions deleted from a machine
+#     stay; sessions found again are merged (each count only grows).
+# Never prompts, code, paths, user names. "manual" holds usage added by hand.
 
 LEDGER_SCHEMA = 1
 LEDGER_DIR = ".footprint-ai"
 MARK_START = "<!-- footprint-ai:start -->"
 MARK_END = "<!-- footprint-ai:end -->"
 REPO_URL = "https://github.com/GluonTools/footprint-ai"
+MANUAL_HELP = ("Add usage by hand under \"manual\": {\"label\": \"…\", \"date\": \"YYYY-MM-DD\", \"model\": \"…\", "
+               "\"input\": 0, \"cache_write\": 0, \"cache_read\": 0, \"output\": 0}.")
 
 
-def empty_ledger() -> dict:
-    return {"schema": LEDGER_SCHEMA, "tool": "footprint-ai", "sessions": {}, "manual": [],
-            "about": "Token counts of AI-assisted work on this repository (no prompts, code or paths). "
-                     "Written by footprint-ai: " + REPO_URL + ". Add usage by hand under \"manual\": "
-                     "{\"label\": \"…\", \"date\": \"YYYY-MM-DD\", \"model\": \"…\", \"input\": 0, \"cache_write\": 0, "
-                     "\"cache_read\": 0, \"output\": 0}."}
+def empty_ledger(detail: str = "summary") -> dict:
+    if detail == "sessions":
+        return {"schema": LEDGER_SCHEMA, "tool": "footprint-ai", "detail": "sessions", "sessions": {}, "manual": [],
+                "about": "Token counts of AI-assisted work on this repository, per session (no prompts, code or paths). "
+                         "Written by footprint-ai: " + REPO_URL + ". " + MANUAL_HELP}
+    return {"schema": LEDGER_SCHEMA, "tool": "footprint-ai", "detail": "summary", "machines": {}, "manual": [],
+            "about": "Token totals of AI-assisted work on this repository, per machine (no sessions, prompts, code or "
+                     "paths). \"through\" is the last reply a machine counted: its next run adds only later ones; "
+                     "\"digest\" chains the hashes of what it counted. Written by footprint-ai: " + REPO_URL + ". " + MANUAL_HELP}
 
 
-def load_ledger(path: Path) -> dict:
+def ledger_detail(ledger: dict) -> str:
+    if ledger.get("sessions"):
+        return "sessions"
+    if ledger.get("machines"):
+        return "summary"
+    return ledger.get("detail") or "summary"
+
+
+def load_ledger(path: Path, detail: str | None = None) -> dict:
     if not path.exists():
-        return empty_ledger()
+        return empty_ledger(detail or "summary")
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("schema", 0) > LEDGER_SCHEMA:
         sys.exit(f"{path} was written by a newer footprint-ai (schema {data.get('schema')}): update this tool.")
-    base = empty_ledger()
-    base.update({k: v for k, v in data.items() if k in ("sessions", "manual", "estimate", "about", "extra")})
+    have = ledger_detail(data)
+    if detail and detail != have and (data.get("sessions") or data.get("machines")):
+        sys.exit(f"{path} keeps its counts by {'session' if have == 'sessions' else 'machine'} (detail: {have}); "
+                 f"it can't change to '{detail}' (start a new ledger with --ledger to do that).")
+    base = empty_ledger(detail or have)
+    base.update({k: v for k, v in data.items() if k in ("sessions", "machines", "manual", "estimate", "about", "extra")})
     return base
+
+
+def machine_id(given: str | None = None) -> str:
+    """This machine's name in a summary ledger: given (--machine), else a hash of its host name, home
+    folder and network address (stable here, saying nothing about it)."""
+    if given:
+        return re.sub(r"[^A-Za-z0-9_.-]", "-", given)[:40]
+    import socket
+    import uuid
+    parts = ["footprint-ai", socket.gethostname(), str(Path.home())]
+    node = uuid.getnode()
+    if not (node >> 40) & 1:  # a real address (a random one would change at each run)
+        parts.append(str(node))
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
+
+
+def chain_digest(previous: str, replies: list[dict]) -> str:
+    """The hash chain of a machine's counts: the previous digest and what was added now
+    (each reply's id and counts, in order)."""
+    canon = json.dumps(sorted([r["id"], *[r[k] for k in TOKEN_KINDS]] for r in replies), separators=(",", ":"))
+    return hashlib.sha256(f"{previous}\n{canon}".encode()).hexdigest()[:16]
+
+
+def merge_machine(ledger: dict, mid: str, replies: list[dict]) -> int:
+    """This machine's replies after its checkpoint added to its totals. How many were added."""
+    machines = ledger.setdefault("machines", {})
+    m = machines.get(mid) or {"through": "", "digest": "", "replies": 0, "models": {}}
+    new = [r for r in replies if r["time"] and r["time"] > (m.get("through") or "")]
+    if not new:
+        return 0
+    for r in new:
+        c = m["models"].setdefault(r["model"], {k: 0 for k in TOKEN_KINDS})
+        for k in TOKEN_KINDS:
+            c[k] = int(c.get(k, 0)) + r[k]
+    m["replies"] = int(m.get("replies", 0)) + len(new)
+    m["through"] = max(r["time"] for r in new)
+    m["digest"] = chain_digest(m.get("digest") or "", new)
+    machines[mid] = m
+    return len(new)
 
 
 def sessions_of(replies: list[dict]) -> dict:
@@ -291,6 +353,11 @@ def ledger_records(ledger: dict, since: str | None = None, until: str | None = N
     """The ledger as records estimate() takes (one per session and model, dated by the session's first day;
     one per manual entry)."""
     out = []
+    for mid, m in (ledger.get("machines") or {}).items():
+        for model, c in (m.get("models") or {}).items():
+            out.append({"id": f"{mid}/{model}", "session": f"machine {mid}", "project": "ledger", "model": model,
+                        "time": (m.get("through") or "")[:10], "replies": int(m.get("replies", 0)) if model == next(iter(m["models"])) else 0,
+                        **{k: int(c.get(k, 0) or 0) for k in TOKEN_KINDS}})
     for sid, s in (ledger.get("sessions") or {}).items():
         for model, c in (s.get("models") or {}).items():
             out.append({"id": f"{sid}/{model}", "session": sid, "project": "ledger", "model": model,
@@ -365,21 +432,25 @@ def find_readme(repo: Path) -> Path | None:
 HOOK = """#!/bin/sh
 # footprint-ai: the AI footprint of this repository updated at each commit
 # (its ledger, its badge, the README's block), from this machine's sessions.
-{cmd} --update --stage --quiet "$(git rev-parse --show-toplevel)" || echo "footprint-ai: not updated (see above)" >&2
+{branch}{cmd} --update --stage --quiet "$(git rev-parse --show-toplevel)"{extra} || echo "footprint-ai: not updated (see above)" >&2
 exit 0
 """
 
 
-def install_hook(repo: Path) -> str:
+def install_hook(repo: Path, extra: list[str], branch: str | None = None) -> str:
     git = repo / ".git"
     if not git.is_dir():
         sys.exit(f"{repo} is not a git repository (no .git folder).")
     hook = git / "hooks" / "pre-commit"
+    cmd = shlex_join([sys.executable, str(Path(__file__).resolve())])
+    tail = (" " + shlex_join(extra)) if extra else ""
+    only = (f'[ "$(git symbolic-ref --short HEAD 2>/dev/null)" = {shlex_join([branch])} ] || exit 0  # only on this branch\n'
+            if branch else "")
     if hook.exists():
         sys.exit(f"{hook} exists already: add this line to it yourself:\n  "
-                 f"{shlex_join([sys.executable, str(Path(__file__).resolve())])} --update --stage --quiet \"$(git rev-parse --show-toplevel)\"")
+                 f"{cmd} --update --stage --quiet \"$(git rev-parse --show-toplevel)\"{tail}")
     hook.parent.mkdir(parents=True, exist_ok=True)
-    hook.write_text(HOOK.format(cmd=shlex_join([sys.executable, str(Path(__file__).resolve())])), encoding="utf-8")
+    hook.write_text(HOOK.format(cmd=cmd, extra=tail, branch=only), encoding="utf-8")
     hook.chmod(0o755)
     return str(hook)
 
@@ -466,7 +537,14 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--ledger", help="the ledger file (default: <repo>/.footprint-ai/ledger.json)")
     g.add_argument("--no-readme", action="store_true", help="with --update: leave the README alone (the badge is still written)")
     g.add_argument("--stage", action="store_true", help="with --update: git add what was written (for a pre-commit hook)")
-    g.add_argument("--install-hook", action="store_true", help="add a git pre-commit hook running --update to the repository")
+    g.add_argument("--install-hook", action="store_true", help="add a git pre-commit hook running --update to the repository "
+                                                              "(with the --also, --detail and --machine given)")
+    g.add_argument("--hook-branch", help="with --install-hook: update only on commits to this branch (e.g. main)")
+    g.add_argument("--detail", choices=["summary", "sessions"],
+                   help="a new ledger's form: summary (default: totals and a checkpoint per machine) or sessions (counts per session and day)")
+    g.add_argument("--also", action="append", default=[], metavar="OLD_PATH",
+                   help="also count the sessions recorded under another folder (the repository's former place); repeatable")
+    g.add_argument("--machine", help="this machine's name in a summary ledger (default: a hash, the same at each run)")
     g.add_argument("--check", action="store_true",
                    help="with --update: write nothing, exit 1 if the ledger, badge or README are out of date (for CI)")
     g.add_argument("--quiet", action="store_true", help="print nothing unless something goes wrong")
@@ -475,7 +553,10 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = Path((a.repos or ["."])[0]).expanduser().resolve()
     if a.install_hook:
-        print(f"Installed {install_hook(repo)}: each commit now updates the footprint (ledger, badge, README).")
+        extra = [x for p in a.also for x in ("--also", str(Path(p).expanduser().resolve()))]
+        extra += (["--detail", a.detail] if a.detail else []) + (["--machine", a.machine] if a.machine else [])
+        where = install_hook(repo, extra, a.hook_branch)
+        print(f"Installed {where}: each commit{' to ' + a.hook_branch if a.hook_branch else ''} now updates the footprint (ledger, badge, README).")
         return 0
     if (a.update or a.from_ledger) and (a.all or len(a.repos) > 1):
         sys.exit("--update and --from-ledger work on one repository at a time.")
@@ -487,7 +568,7 @@ def main(argv: list[str] | None = None) -> int:
     dirs: list[Path] = []
     if not a.from_ledger:
         try:
-            dirs = project_dirs(claude_dir(a.claude_dir), a.repos, a.all, a.subdirs)
+            dirs = project_dirs(claude_dir(a.claude_dir), (a.repos or ["."]) + a.also, a.all, a.subdirs)
             replies = read_usage(dirs, None if uses_ledger else a.since, None if uses_ledger else until)
         except SystemExit as e:
             if not a.update:
@@ -497,8 +578,12 @@ def main(argv: list[str] | None = None) -> int:
     ledger = None
     merged = (0, 0)
     if uses_ledger:
-        ledger = load_ledger(ledger_path)
-        if replies:
+        ledger = load_ledger(ledger_path, a.detail)
+        detail = ledger_detail(ledger)
+        mid = machine_id(a.machine)
+        if replies and a.update and detail == "summary":
+            merged = (merge_machine(ledger, mid, replies), 0)
+        elif replies and a.update:
             merged = merge_sessions(ledger, sessions_of(replies))
         records = ledger_records(ledger, a.since, until)
     else:
@@ -582,7 +667,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(report(res, grid, coef, coef_hash, records, extra, a.by))
         if a.update:
-            print(f"\nLedger: {ledger_path} ({len(ledger['sessions'])} sessions; {merged[0]} new, {merged[1]} grown"
+            if detail == "summary":
+                me = ledger.get("machines", {}).get(mid, {})
+                print(f"\nLedger: {ledger_path} (summary; {len(ledger.get('machines', {}))} machine(s); this one, {mid}: "
+                      f"{merged[0]:,} replies added, counted through {me.get('through') or '—'})")
+            else:
+                print(f"\nLedger: {ledger_path} ({len(ledger['sessions'])} sessions; {merged[0]} new, {merged[1]} grown"
                   + (f"; {len(ledger['manual'])} added by hand" if ledger.get('manual') else "") + ")")
             print("Written: " + ", ".join(str(p) for p in written[1:]))
     return 0

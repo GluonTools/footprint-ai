@@ -106,10 +106,12 @@ class Sessions(unittest.TestCase):
 class Ledger(Sessions):
     """The ledger kept in the repository: merged, kept when sessions go, read alone in CI; the badge and README block."""
 
+    detail = ["--detail", "sessions"]
+
     def cli(self, *args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            tf.main([*args, "--claude-dir", str(self.root), "--grid", "300"])
+            tf.main([*args, "--claude-dir", str(self.root), "--grid", "300", *(self.detail if "--update" in args else [])])
         return out.getvalue()
 
     def make_repo(self, readme="# My project\n\nSome words.\n"):
@@ -199,6 +201,89 @@ class Ledger(Sessions):
         self.assertTrue(hook.stat().st_mode & 0o100)
         with self.assertRaises(SystemExit):
             tf.main([str(repo), "--install-hook"])
+
+
+class Summary(Ledger):
+    """The summary ledger (the default): totals and a checkpoint per machine, no sessions."""
+    detail = []
+
+    # the per-session checks (inherited) don't apply; the others run on a summary ledger too
+    test_update_writes_ledger_badge_and_readme_without_paths_or_words = None
+    test_sessions_deleted_here_stay_in_the_ledger_and_grown_ones_grow = None
+
+    def ledger(self, repo):
+        return json.loads((repo / ".footprint-ai" / "ledger.json").read_text())
+
+    def test_totals_per_machine_no_sessions_no_days(self):
+        repo = self.make_repo()
+        out = self.cli(str(repo), "--update", "--machine", "laptop")
+        led = self.ledger(repo)
+        self.assertEqual(led["detail"], "summary")
+        self.assertNotIn("sessions", led)
+        m = led["machines"]["laptop"]
+        self.assertEqual(m["replies"], 3)
+        self.assertEqual(m["models"]["claude-x"]["output"], 55)
+        self.assertEqual(m["through"], "2026-02-01T00:00:00Z")
+        self.assertEqual(len(m["digest"]), 16)
+        text = (repo / ".footprint-ai" / "ledger.json").read_text()
+        for private in ("s1", "agent-a", "m1", self.tmp.name):
+            self.assertNotIn('"' + private, text)
+        self.assertIn("3 replies added", out)
+
+    def test_only_what_comes_after_the_checkpoint_is_added(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update", "--machine", "laptop")
+        first = self.ledger(repo)["machines"]["laptop"]
+        out = self.cli(str(repo), "--update", "--machine", "laptop")
+        self.assertIn("0 replies added", out)
+        self.assertEqual(self.ledger(repo)["machines"]["laptop"], first)
+        proj = self.root / "projects" / tf.encode_project(repo)
+        (proj / "s1" / "subagents" / "agent-a.jsonl").unlink()  # deleted here: still counted
+        with open(proj / "s1.jsonl", "a") as fh:
+            fh.write(reply("m9", t="2026-03-01T00:00:00Z", output_tokens=1000) + "\n")
+        self.cli(str(repo), "--update", "--machine", "laptop")
+        m = self.ledger(repo)["machines"]["laptop"]
+        self.assertEqual(m["replies"], 4)
+        self.assertEqual(m["models"]["claude-x"]["output"], 1055)
+        self.assertEqual(m["models"]["claude-small"]["output"], 7)
+        self.assertEqual(m["through"], "2026-03-01T00:00:00Z")
+        self.assertNotEqual(m["digest"], first["digest"])
+
+    def test_machines_add_up_and_a_moved_repository_keeps_its_history(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update", "--machine", "laptop")
+        # the repository moved: its old sessions are under the old path, a new one under the new
+        new = Path(self.tmp.name) / "work" / "moved"
+        new.mkdir()
+        (new / ".git").mkdir()
+        (new / "README.md").write_text("# Moved\n")
+        (repo / ".footprint-ai").rename(new / ".footprint-ai")
+        nproj = self.root / "projects" / tf.encode_project(new)
+        nproj.mkdir()
+        (nproj / "s5.jsonl").write_text(reply("m5", t="2026-04-01T00:00:00Z", output_tokens=100) + "\n")
+        self.cli(str(new), "--update", "--machine", "laptop", "--also", str(repo))
+        self.cli(str(new), "--update", "--machine", "desktop", "--also", str(repo))
+        led = self.ledger(new)
+        self.assertEqual(led["machines"]["laptop"]["models"]["claude-x"]["output"], 155)
+        self.assertEqual(led["machines"]["desktop"]["replies"], 4)  # another machine: everything it sees
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tf.main([str(new), "--from-ledger", "--grid", "300", "--json"])
+        self.assertEqual(json.loads(out.getvalue())["tokens"]["output"], 162 + 162)
+
+    def test_a_ledger_keeps_its_form(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update")
+        with self.assertRaises(SystemExit):
+            tf.main([str(repo), "--update", "--detail", "sessions", "--claude-dir", str(self.root), "--grid", "300"])
+
+    def test_hook_carries_also_and_branch(self):
+        repo = self.make_repo()
+        with contextlib.redirect_stdout(io.StringIO()):
+            tf.main([str(repo), "--install-hook", "--also", "/old/place", "--hook-branch", "main"])
+        hook = (repo / ".git" / "hooks" / "pre-commit").read_text()
+        self.assertIn("--also /old/place", hook)
+        self.assertIn('= main ] || exit 0', hook)
 
 
 if __name__ == "__main__":
