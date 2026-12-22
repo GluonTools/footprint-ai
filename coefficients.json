@@ -1,0 +1,27 @@
+{
+  "method_version": 1,
+  "notes": "Assumptions, not measurements. No provider publishes energy per token for its models; these ranges are anchored so that a short chat (about 1,000 input tokens, 500 output tokens) costs 0.1-1.8 Wh, with about 0.55 Wh in the central case, which brackets the published per-prompt figures (Google 2025: 0.24 Wh for a median Gemini text prompt; Epoch AI 2025: about 0.3 Wh for a typical GPT-4o query). Output tokens are generated one by one and cost the most; fresh input is processed in parallel and is much cheaper per token; cached input avoids most of that work but its context is still read on every output step. See README.md, 'Method'.",
+  "energy_wh_per_token": {
+    "output":       { "low": 0.0002,    "central": 0.001,     "high": 0.003 },
+    "input":        { "low": 0.00001,   "central": 0.00005,   "high": 0.0003 },
+    "cache_write":  { "low": 0.0000125, "central": 0.0000625, "high": 0.000375 },
+    "cache_read":   { "low": 0.000001,  "central": 0.000005,  "high": 0.00003 }
+  },
+  "pue": { "low": 1.1, "central": 1.15, "high": 1.4,
+    "note": "Data-centre overhead (cooling, power conversion) on top of the servers' energy. Large cloud providers report about 1.1-1.2; the industry average is higher." },
+  "water_l_per_kwh": {
+    "onsite":  { "low": 0.1, "central": 0.3, "high": 1.0,
+      "note": "Water consumed for cooling at the data centre (WUE). Depends heavily on climate and cooling design." },
+    "offsite": { "low": 0.5, "central": 2.0, "high": 4.0,
+      "note": "Water consumed to generate the electricity (thermal and hydro plants). Depends on the grid mix." }
+  },
+  "model_scale": {
+    "note": "Optional factors by model name (shell-style patterns, first match wins), e.g. {\"*haiku*\": 0.3}. Empty by default: there is no public per-model data, so every model gets the same coefficients."
+  },
+  "equivalents": {
+    "car_km_kg_co2": { "value": 0.15, "label": "km in an average petrol car" },
+    "kettle_kwh":    { "value": 0.1,  "label": "kettles of 1 L boiled" },
+    "phone_kwh":     { "value": 0.015, "label": "smartphone charges" },
+    "shower_l":      { "value": 60,   "label": "showers (about 8 minutes)" }
+  }
+}

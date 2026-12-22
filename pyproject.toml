@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "footprint-ai"
+version = "0.1.0"
+description = "Tokens an AI coding assistant used on a repository, and an estimate of the energy, CO2 and water behind them"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+footprint-ai = "footprint_ai:main"
+
+[tool.setuptools]
+py-modules = ["footprint_ai"]
+data-files = { "share/footprint-ai" = ["coefficients.json"] }
