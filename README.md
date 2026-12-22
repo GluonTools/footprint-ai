@@ -1,3 +1,5 @@
+<img src="icon.svg" alt="" width="64" align="right">
+
 # footprint-ai
 
 How many tokens an AI coding assistant used on your repository, and a rough,
