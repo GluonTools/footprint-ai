@@ -203,8 +203,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: GluonTools/footprint-ai@<a commit sha or tag>
+      - uses: GluonTools/footprint-ai@v1
 ```
+
+`v1` is a tag that moves forward with each compatible release, so the workflow doesn't need changing. To run only code you have looked at, pin a commit instead (`@<sha>`) and move it yourself.
 
 It checks the numbers, not the wording, so a newer footprint-ai writing the summary differently doesn't fail it:
 
@@ -225,7 +227,7 @@ The same check anywhere else: `python3 footprint_ai.py --from-ledger --update --
   - What it still says: how much, and (summary) when each machine last counted, or (per session) on which days you worked.
   - If even that is too much for a public repository, keep the ledger out of it (`--ledger ~/somewhere/ledger.json`, `--no-readme`).
 - **Network:** one download, the public Our World in Data CSV. Nothing about you, your code or your numbers is sent anywhere; the badge is a file in your repository.
-- **The hooks run this script with your user's rights.** Install it from a copy you trust, and pin the GitHub Action to a commit (`@<sha>`), not a branch. The action needs no secrets and only `contents: read`. Its one input is passed through an environment variable, not pasted into the shell.
+- **The hooks run this script with your user's rights.** Install it from a copy you trust. The GitHub Action's `v1` tag moves with releases; pin a commit (`@<sha>`) if you don't want its code to change without you. The action needs no secrets and only `contents: read`. Its one input is passed through an environment variable, not pasted into the shell.
 - **One standard-library Python file** does the counting: easy to read before running, no dependencies to trust. The list is a second one (`footprint_repos.py`), and only the window needs GTK.
 
 ## Method
