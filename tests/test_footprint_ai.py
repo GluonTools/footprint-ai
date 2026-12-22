@@ -82,6 +82,7 @@ class Sessions(unittest.TestCase):
     def test_equivalents(self):
         eq = tf.load_equivalents()
         self.assertTrue({e["of"] for e in eq} == {"kg_co2", "kwh", "water_l"})
+        self.assertTrue(all(e.get("icon") and e.get("short") for e in eq))  # the app's tiles
         with tempfile.TemporaryDirectory() as d:
             bad = Path(d) / "eq.json"
             bad.write_text('{"equivalents": [{"of": "kwh", "per": 0, "label": "x"}, {"of": "kwh", "per": 2, "label": "ok"}]}')

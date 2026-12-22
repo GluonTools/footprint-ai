@@ -9,11 +9,11 @@ It reads [Claude Code](https://claude.com/claude-code)'s session files on your
 machine (only the token counts, never the conversations), applies stated
 per-token assumptions, and takes the grid's carbon intensity from
 [Our World in Data](https://ourworldindata.org/grapher/carbon-intensity-electricity).
-One Python file, no dependencies.
+One Python file, no dependencies. A window for all your repositories is optional: [The app](#the-app).
 
 ```
 $ python3 footprint_ai.py ~/code/myrepo --compare FRA,World
-footprint-ai 0.2.0 · method v2 · coefficients db379fa81fe6
+footprint-ai 0.3.0 · method v2 · coefficients db379fa81fe6
 9,690 replies, 2026-11-24 to 2026-12-22
 
 Tokens
@@ -99,6 +99,10 @@ python3 footprint_ai.py ~/code/myrepo --json > footprint.json  # for a script or
 | `--detail summary\|sessions` | a new ledger's form (default `summary`) |
 | `--also OLD_PATH` | also count the sessions recorded under the repository's former place |
 | `--machine NAME` | this machine's name in a summary ledger |
+| `--track`, `--untrack` | put the given repositories on the list to keep up to date, or take them off: [Several repositories](#several-repositories-at-once) |
+| `--update-all` | `--update` for every repository on the list |
+| `--overview` | every repository's numbers and the total; writes nothing |
+| `--look-in FOLDER` | also show the repositories inside this folder |
 | `--claude-dir` | Claude Code's folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`) |
 
 The only network access is the Our World in Data CSV (about 170 kB), cached
@@ -124,7 +128,9 @@ This writes three things in the repository, to commit with it:
   - A repository that moved: `--also /its/old/path` counts the sessions recorded under its old place as well (repeatable). Give it to `--install-hook` too, and the hook keeps it.
 - **`.footprint-ai/badge.svg`**: a badge (![badge](docs/badge-example.svg)) drawn by the tool, not by a badge service.
 - **`.footprint-ai/SUMMARY.md`**: what the badge stands for: the tokens, the energy, CO₂e and water as low / central / high, the grid, the method version and the date.
-- **A block in your README**, between `<!-- footprint-ai:start -->` and `<!-- footprint-ai:end -->`: the badge, linking to the summary.
+- **A block in your README**, between `<!-- footprint-ai:start -->
+[![AI footprint](.footprint-ai/badge.svg)](.footprint-ai/SUMMARY.md)
+<!-- footprint-ai:end -->`: the badge, linking to the summary.
   - The block doesn't change when the numbers do, so branches never conflict on it.
   - The first time, it goes under the README's first `#` heading. Move it where you like (next to your other badges); later updates replace only what is between the markers.
   - `--no-readme` leaves the README alone.
@@ -153,6 +159,37 @@ Your sessions are only on your machine, so the counting has to happen there.
   }
   ```
 
+### Several repositories at once
+
+Instead of (or as well as) a hook in each repository, keep a list and update them all when you decide to:
+
+```sh
+footprint-ai --track ~/code/one ~/code/two   # put them on the list
+footprint-ai --update-all                    # their ledger, badge, summary and README block
+footprint-ai --overview                      # each one's numbers, and the total
+```
+
+- **Only repositories on the list are written to**, and nothing is ever committed: the changes wait for your next commit. A repository in the middle of a merge or rebase is skipped.
+- **Other places where you used Claude Code** are found from its sessions and shown, never changed. `--look-in ~/code` also shows the repositories in a folder that have no sessions here.
+- **It works together with the hook.** The ledger says up to which reply this machine has counted, so whichever runs second adds only what is new.
+- **A repository's own options** (`--also`, `--machine`, `--detail`, `--country`, `--ledger`, `--no-readme`) given with `--track` or `--install-hook` are kept in its clone's git config (`footprint-ai.*`, never committed). The hook, `--update` and `--update-all` all use them. If the repository moved, give `--also` before its first update.
+- **The total** adds the tracked repositories' whole ledgers (all their machines, and what was added by hand) to this machine's sessions elsewhere. Usage added by hand that describes sessions still on this machine, in another folder, counts twice; the overview says when that is possible.
+- The list is in `~/.config/footprint-ai/repositories.json`.
+
+### The app
+
+The same list in a window: the total, each repository's numbers and state, **Update all**, and a switch to track what was found.
+The total and each repository are also shown as everyday things (kettles, showers, km by car), in one colour per kind of number:
+purple for tokens, brown for CO₂e, amber for energy, blue for water. Hover over one for its exact meaning and source.
+
+```sh
+sudo apt install python3-gi gir1.2-adw-1     # Ubuntu 24.04 or Debian 13, or newer
+python3 footprint_window.py
+```
+
+Opening it updates the tracked repositories; turn that off with **Update When Opened** in the menu.
+`footprint-ai-app` is the same window when installed with pip (`pip install ".[app]"`, which builds PyGObject).
+
 ### In CI (tests, releases, pushes)
 
 A CI machine has none of your sessions. It can't count, but it can **check** that what is committed agrees with the ledger, without writing anything:
@@ -178,13 +215,13 @@ The same check anywhere else: `python3 footprint_ai.py --from-ledger --update --
 
 ## Security and privacy
 
-- **What it reads:** only the `usage` numbers of each reply in `~/.claude/projects/<this repo>/`. The conversations' words are never read into the results, and a test checks they never come out.
+- **What it reads:** only the `usage` numbers of each reply in `~/.claude/projects/<this repo>/` (`--overview` and the app: of every project, and the folder its sessions were started in, to name it). The conversations' words are never read into the results, and a test checks they never come out.
 - **What it writes in your repository:** by default, per machine, a hashed name, token totals per model, a reply count, the time of the last reply counted and a hash chain. With `--detail sessions`: session ids (random), model names, token counts and days. It never writes prompts, code, file paths or your user name. Look at `.footprint-ai/ledger.json` before you commit it the first time.
   - What it still says: how much, and (summary) when each machine last counted, or (per session) on which days you worked.
   - If even that is too much for a public repository, keep the ledger out of it (`--ledger ~/somewhere/ledger.json`, `--no-readme`).
 - **Network:** one download, the public Our World in Data CSV. Nothing about you, your code or your numbers is sent anywhere; the badge is a file in your repository.
 - **The hooks run this script with your user's rights.** Install it from a copy you trust, and pin the GitHub Action to a commit (`@<sha>`), not a branch. The action needs no secrets and only `contents: read`. Its one input is passed through an environment variable, not pasted into the shell.
-- **One standard-library Python file:** easy to read before running, no dependencies to trust.
+- **One standard-library Python file** does the counting: easy to read before running, no dependencies to trust. The list is a second one (`footprint_repos.py`), and only the window needs GTK.
 
 ## Method
 
@@ -292,12 +329,12 @@ are in `equivalents.json`, each with its value and its source (checked
 
 Add or change them freely: they are kept apart from `coefficients.json`, so they
 don't change the estimate or its hash. Each says what it is compared with
-(`kg_co2`, `kwh` or `water_l`), how much one takes (`per`), and its `source`.
+(`kg_co2`, `kwh` or `water_l`), how much one takes (`per`), and its `source`; `icon` and `short` are what the app shows.
 
 ## Limits
 
 - Only Claude Code's local session files: not claude.ai, the API used directly, or other assistants.
-- Sessions deleted before they reached a ledger, or never on a machine that runs it, are not counted. With the ledger, each person's sessions are added as they run it.
+- Sessions deleted before they reached a ledger, or never on a machine that runs it, are not counted. With the ledger, each person's sessions are added as they run it. Sessions outside the tracked repositories are in the total only while Claude Code keeps them.
 - The energy per token is the weak link; the token counts are exact.
 
 ## Sources
@@ -313,6 +350,7 @@ don't change the estimate or its hash. Each says what it is compared with
 
 ```sh
 python3 -m unittest discover -s tests
+FOOTPRINT_GUI_TESTS=1 dbus-run-session xvfb-run -a python3 -m unittest discover -s tests   # the window too, off screen
 ```
 
 ## Licence

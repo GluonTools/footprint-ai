@@ -1,0 +1,250 @@
+"""Tests: the list of repositories, the total, updating them, and living with the commit hook. No network."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import footprint_ai as tf  # noqa: E402
+import footprint_repos as fr  # noqa: E402
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.claude = self.root / "claude"
+        (self.claude / "projects").mkdir(parents=True)
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "conf"), "XDG_CACHE_HOME": str(self.root / "cache"),
+                                           "CLAUDE_CONFIG_DIR": str(self.claude), "GIT_CONFIG_GLOBAL": os.devnull})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def git(self, repo, *args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    def repo(self, name):
+        r = self.root / "code" / name
+        r.mkdir(parents=True)
+        self.git(r, "init", "-q", "-b", "main")
+        (r / "README.md").write_text(f"# {name}\n")
+        return r
+
+    def say(self, folder, mid, tokens, t="2026-01-05T10:00:00Z", session="s"):
+        d = self.claude / "projects" / tf.encode_project(folder)
+        d.mkdir(exist_ok=True)
+        with open(d / f"{session}.jsonl", "a") as f:
+            f.write(json.dumps({"type": "user", "cwd": str(folder), "message": {"content": "secret words"}}) + "\n")
+            f.write(json.dumps({"cwd": str(folder), "timestamp": t, "message": {
+                "id": mid, "model": "claude-x", "usage": {"output_tokens": tokens}}}) + "\n")
+
+    def m(self):
+        return fr.Method(grid=300.0)
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tf.main([*map(str, args)])
+        return code, out.getvalue(), err.getvalue()
+
+    def ledger_tokens(self, repo):
+        return json.loads((repo / ".footprint-ai" / "ledger.json").read_text())["estimate"]["tokens_total"]
+
+
+class Repos(Base):
+    def test_only_tracked_repositories_are_written_and_nothing_is_committed(self):
+        a, b = self.repo("a"), self.repo("my-app.x")
+        self.say(a, "m1", 100)
+        self.say(b, "m2", 10)
+        self.say(self.root, "m3", 1)  # sessions outside any repository
+        fr.track(a)
+        o = fr.overview(self.m())
+        self.assertEqual([(r["name"], r["pending"], r["counted"]) for r in o["tracked"]], [("a", 1, None)])
+        self.assertEqual([(r["path"], r["repository"]) for r in o["other"]], [(str(b), True), (str(self.root), False)])
+        self.assertEqual((o["tracked_total"]["tokens_total"], o["other_total"]["tokens_total"], o["total"]["tokens_total"]), (100, 11, 111))
+        self.assertAlmostEqual(o["total"]["central"]["kwh"], sum(r["res"]["central"]["kwh"] for r in o["tracked"] + o["other"]))
+        self.assertFalse((a / ".footprint-ai").exists())  # looking writes nothing
+
+        self.assertEqual([r["state"] for r in fr.update_all(self.m())], ["updated"])
+        self.assertEqual(self.ledger_tokens(a), 100)
+        self.assertIn(tf.MARK_START, (a / "README.md").read_text())
+        self.assertEqual(self.git(b, "status", "--porcelain"), "?? README.md\n")
+        self.assertEqual(self.git(a, "diff", "--cached", "--name-only"), "")
+        o = fr.overview(self.m())
+        self.assertEqual((o["tracked"][0]["pending"], o["tracked"][0]["uncommitted"], o["total"]["tokens_total"]), (0, True, 111))
+        self.assertEqual([r["state"] for r in fr.update_all(self.m())], ["current"])
+
+    def test_the_hook_and_the_app_count_each_reply_once(self):
+        a = self.repo("a")
+        self.say(a, "m1", 100)
+        self.run_main(a, "--install-hook")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root / "cache")}):
+            grid = self.root / "cache" / "footprint-ai" / "carbon-intensity-electricity.csv"
+            grid.parent.mkdir(parents=True)
+            grid.write_text("entity,code,year,co2_intensity\nUnited States,USA,2025,384\n")
+            m = lambda: fr.Method(offline=True)
+            fr.track(a)
+            fr.update_all(m())
+            self.git(a, "add", "README.md")
+            self.git(a, "commit", "-q", "-m", "one")  # the hook, after the app
+            self.assertEqual(self.ledger_tokens(a), 100)
+            self.assertEqual(self.git(a, "status", "--porcelain", ".footprint-ai"), "")
+            self.say(a, "m2", 5, "2026-01-06T10:00:00Z")
+            self.git(a, "commit", "-q", "--allow-empty", "-m", "two")  # the hook first
+            self.assertEqual(self.ledger_tokens(a), 105)
+            self.assertEqual([r["state"] for r in fr.update_all(m())], ["current"])  # same method, same grid: no rewriting
+            self.say(a, "m3", 7, "2026-01-07T10:00:00Z")
+            fr.update_all(m())
+            self.assertEqual(self.ledger_tokens(a), 112)
+            self.assertTrue(fr.overview(m())["tracked"][0]["hook"])
+
+    def test_a_repositorys_options_are_the_same_for_every_way_of_running(self):
+        a, old = self.repo("a"), self.root / "old" / "place"
+        self.say(old, "m0", 1000, "2025-12-01T10:00:00Z")
+        self.say(a, "m1", 100)
+        self.run_main("--track", a, "--also", old, "--machine", "laptop", "--no-readme")
+        self.assertEqual(tf.repo_options(a), {"also": [str(old)], "machine": "laptop", "readme": "false"})
+        self.assertEqual(fr.overview(self.m())["other"], [])  # the old place's sessions are this repository's
+        fr.update_all(self.m())
+        self.assertEqual(self.ledger_tokens(a), 1100)
+        self.assertNotIn(tf.MARK_START, (a / "README.md").read_text())
+        self.say(a, "m2", 10, "2026-01-08T10:00:00Z")
+        self.run_main(a, "--update", "--grid", 300)  # by hand, saying nothing
+        self.assertEqual(self.ledger_tokens(a), 1110)
+        self.assertEqual(list(json.loads((a / ".footprint-ai" / "ledger.json").read_text())["machines"]), ["laptop"])
+        self.assertNotIn(tf.MARK_START, (a / "README.md").read_text())
+
+    def test_options_said_by_a_hook_from_before(self):
+        a = self.repo("a")
+        hook = a / ".git" / "hooks" / "pre-commit"
+        hook.write_text(tf.HOOK.format(cmd="python3 /x/footprint_ai.py", extra=" --also '/old place' --machine m", branch=""))
+        self.assertEqual(tf.repo_options(a), {"also": ["/old place"], "machine": "m"})
+        hook.write_text("#!/bin/sh\nblack --also nothing --update\n")
+        self.assertEqual(tf.repo_options(a), {})
+
+    def test_one_bad_repository_does_not_stop_the_others(self):
+        bad, gone, merge, good = (self.repo(n) for n in ("bad", "gone", "merge", "good"))
+        for i, r in enumerate((bad, gone, merge, good)):
+            self.say(r, f"m{i}", 10)
+            fr.track(r)
+        (bad / ".footprint-ai").mkdir()
+        (bad / ".footprint-ai" / "ledger.json").write_text("<<<<<<< not json")
+        gone.rename(self.root / "elsewhere")
+        (merge / ".git" / "MERGE_HEAD").write_text("0" * 40)
+        code, _, err = self.run_main("--update-all", "--grid", 300)
+        self.assertEqual(code, 1)
+        self.assertEqual([r["state"] for r in fr.update_all(self.m())], ["failed", "failed", "failed", "current"])
+        self.assertIn("merge or rebase", err)
+        self.assertFalse((merge / ".footprint-ai").exists())
+        self.assertEqual((bad / ".footprint-ai" / "ledger.json").read_text(), "<<<<<<< not json")
+        errors = {r["name"]: bool(r["error"]) for r in fr.overview(self.m())["tracked"]}
+        self.assertEqual(errors, {"bad": True, "gone": True, "merge": False, "good": False})
+
+    def test_folders_looked_in_and_ledgers_of_others(self):
+        a, b = self.repo("a"), self.repo("deep/b")
+        (a / "vendor" / "inner" / ".git").mkdir(parents=True)
+        (b / ".footprint-ai").mkdir()
+        (b / ".footprint-ai" / "ledger.json").write_text('{"estimate": {"tokens_total": 5000}}')
+        fr.look_in(self.root / "code")
+        o = fr.overview(self.m())
+        self.assertEqual([(r["name"], r["ledger_tokens"]) for r in o["unused"]], [("b", 5000), ("a", None)])
+        self.assertEqual(o["total"]["tokens_total"], 0)  # shown, not added
+
+    def test_track_untrack_and_wrong_combinations(self):
+        a = self.repo("a")
+        (a / "src").mkdir()
+        self.run_main("--track", a / "src")  # from inside it
+        self.run_main("--track", a)
+        self.assertEqual(fr.load_list()["tracked"], [str(a)])
+        _, out, _ = self.run_main("--overview", "--grid", 300)
+        self.assertIn("Tracked repositories", out)
+        self.run_main("--untrack", a)
+        self.assertEqual(fr.load_list()["tracked"], [])
+        for wrong in (["--untrack", a], ["--track", self.root], ["--update-all", a], ["--update-all", "--also", "/x"], ["--overview", "--all"]):
+            with self.assertRaises(SystemExit):
+                self.run_main(*wrong)
+
+    def test_files_replaced_whole_keep_their_mode_and_links(self):
+        real, link = self.root / "real.md", self.root / "link.md"
+        real.write_text("x")
+        real.chmod(0o640)
+        link.symlink_to(real)
+        tf.write_whole(link, "y")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((real.read_text(), real.stat().st_mode & 0o777), ("y", 0o640))
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith(".")], [])
+
+    def test_the_conversation_never_comes_out(self):
+        a = self.repo("a")
+        self.say(a, "m1", 100)
+        _, out, _ = self.run_main("--overview", "--json", "--grid", 300)
+        self.assertEqual(json.loads(out)["total"]["tokens_total"], 100)
+        self.assertNotIn("secret", out)
+
+
+@unittest.skipUnless(os.environ.get("FOOTPRINT_GUI_TESTS") == "1", "opens windows: FOOTPRINT_GUI_TESTS=1 (see the README)")
+class TheWindow(Base):
+    def test_open_track_update_stop(self):
+        import footprint_window as fw
+        from gi.repository import GLib
+        a, b = self.repo("a & <b>"), self.repo("b")
+        self.say(a, "m1", 100)
+        self.say(b, "m2", 10)
+        fr.track(a)
+        app = fw.App(self.m)
+        problems = []
+
+        def steps():
+            w = app.window
+            yield
+            self.assertEqual(self.ledger_tokens(a), 100)  # updated when opened
+            self.assertFalse((b / ".footprint-ai").exists())
+            w.change(lambda: str(fr.track(b)))
+            yield
+            self.assertEqual(len(w.data["tracked"]), 2)
+            w.open_details(w.data["tracked"][1])
+            w.update(str(b))
+            yield
+            self.assertEqual(self.ledger_tokens(b), 10)
+            w.change(lambda: w.install_hook(str(b)))
+            yield
+            self.assertTrue(tf.hook_text(b))
+            w.change(lambda: w.install_hook(str(b)))  # a second time: refused, and said
+            yield
+            self.assertIn("exists already", w.banner.get_title())
+            w.stop_tracking(str(b))
+            yield
+            self.assertEqual((len(w.data["tracked"]), w.shown), (1, None))
+
+        run = steps()
+
+        def tick():
+            if app.window is None or app.window.busy:
+                return True
+            try:
+                next(run)
+                return True
+            except StopIteration:
+                pass
+            except BaseException as e:
+                problems.append(e)
+            app.quit()
+            return False
+
+        GLib.timeout_add(50, tick)
+        GLib.timeout_add_seconds(30, lambda: (problems.append(AssertionError("timed out")), app.quit()) and False)
+        app.run([])
+        if problems:
+            raise problems[0]
+
+
+if __name__ == "__main__":
+    unittest.main()

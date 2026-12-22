@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "footprint-ai"
-version = "0.2.0"
+version = "0.3.0"
 description = "Tokens an AI coding assistant used on a repository, and an estimate of the energy, CO2 and water behind them"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -14,6 +14,12 @@ dependencies = []
 [project.scripts]
 footprint-ai = "footprint_ai:main"
 
+[project.gui-scripts]
+footprint-ai-app = "footprint_window:main"
+
+[project.optional-dependencies]
+app = ["pygobject>=3.50"]
+
 [tool.setuptools]
-py-modules = ["footprint_ai"]
+py-modules = ["footprint_ai", "footprint_repos", "footprint_window"]
 data-files = { "share/footprint-ai" = ["coefficients.json", "equivalents.json"] }

@@ -36,7 +36,7 @@ import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 OWID_URL = ("https://ourworldindata.org/grapher/carbon-intensity-electricity.csv"
             "?v=1&csvType=full&useColumnShortNames=true")
@@ -496,6 +496,164 @@ def find_readme(repo: Path) -> Path | None:
     return None
 
 
+def count_into_ledger(ledger: dict, replies: list[dict], machine: str | None = None) -> tuple[int, int]:
+    """This machine's replies added to the ledger (in memory), in its own form. (added or new, grown)."""
+    if not replies:
+        return 0, 0
+    if ledger_detail(ledger) == "summary":
+        return merge_machine(ledger, machine_id(machine), replies), 0
+    return merge_sessions(ledger, sessions_of(replies))
+
+
+def ledger_estimate(records: list[dict], coef: dict, grid: dict) -> dict:
+    """estimate(), with the ledger's own count of replies (its records are per session and model)."""
+    res = estimate(records, coef, grid["g_per_kwh"])
+    res["replies"] = sum(r.get("replies", 1) for r in records)
+    return res
+
+
+def write_whole(path: Path, text: str) -> None:
+    """`path` replaced in one step: a commit hook and the app writing at the same time never leave half a file."""
+    import tempfile
+    path = path.resolve()  # a link stays a link
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if path.exists():
+            mode = path.stat().st_mode & 0o7777
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def write_outputs(repo: Path, ledger_path: Path, ledger: dict, res: dict, grid: dict, coef: dict, coef_hash: str,
+                  readme: bool = True, check: bool = False) -> tuple[list[Path], list[Path], list[Path]]:
+    """The ledger, badge, summary and README block written where their text differs (check: nothing written).
+    (all of them, the ones that changed, the ones out of date when checking)."""
+    est = {"method_version": coef.get("method_version"), "coefficients_sha256_12": coef_hash, "grid": grid,
+           "tokens": res["tokens"], "tokens_total": res["tokens_total"],
+           **{s: {k: float(f"{v:.4g}") for k, v in res[s].items()} for s in SCENARIOS}}
+    old = (ledger.get("estimate") or {})
+    same = {k: v for k, v in old.items() if k != "date"} == est
+    est["date"] = old.get("date") if same and old.get("date") else time.strftime("%Y-%m-%d", time.gmtime())
+    ledger["estimate"] = est
+    files: list[Path] = []
+    changed: list[Path] = []
+    stale: list[Path] = []
+
+    def put(path: Path, text: str) -> None:
+        if path.exists() and path.read_text(encoding="utf-8") == text:
+            files.append(path)
+            return
+        if check:
+            stale.append(path)
+            return
+        write_whole(path, text)
+        files.append(path)
+        changed.append(path)
+
+    put(ledger_path, json.dumps(ledger, indent=1, ensure_ascii=False) + "\n")
+    badge = ledger_path.parent / "badge.svg"
+    put(badge, badge_svg("AI footprint", f"~{short(res['central']['kg_co2'])} kg CO₂e · {short(res['tokens_total'])} tokens", res["tokens_total"]))
+    summary = ledger_path.parent / "SUMMARY.md"
+    put(summary, summary_md(res, grid, est, ledger))
+    page = find_readme(repo)
+    if page and readme:
+        try:
+            rel = os.path.relpath(badge, page.parent).replace(os.sep, "/")
+            srel = os.path.relpath(summary, page.parent).replace(os.sep, "/")
+            put(page, put_readme_block(page.read_text(encoding="utf-8"), readme_block(rel, srel)))
+        except ValueError as e:
+            sys.exit(f"footprint-ai: {e}")
+    return files, changed, stale
+
+
+# ---------- a repository's own options ----------
+#
+# Kept in the clone's git config (footprint-ai.*, never committed), so that the
+# commit hook, a run by hand and the app all count the same way: with different
+# --also or --machine they would miss replies or count them twice.
+
+OPTION_KEYS = ("also", "machine", "detail", "country", "ledger", "readme")
+
+
+def git_out(repo: Path, *args: str) -> str | None:
+    """What a git command prints in `repo` (None if it fails)."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    except OSError:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def hook_path(repo: Path) -> Path | None:
+    out = git_out(repo, "rev-parse", "--git-path", "hooks/pre-commit")
+    return repo / out.strip() if out and out.strip() else None
+
+
+def hook_text(repo: Path) -> str:
+    """The pre-commit hook, if it runs footprint-ai ('' if not)."""
+    hook = hook_path(repo)
+    try:
+        text = hook.read_text(encoding="utf-8", errors="replace") if hook else ""
+    except OSError:
+        return ""
+    return text if re.search(r"footprint.ai", text) and "--update" in text else ""
+
+
+def repo_options(repo: Path) -> dict:
+    """{ also: [...], machine, detail, country, ledger, readme }: only what was set. A hook installed before
+    these were kept in the git config still says them on its command line."""
+    import shlex
+    opts: dict = {}
+    for item in (git_out(repo, "config", "--local", "-z", "--get-regexp", r"^footprint-ai\.") or "").split("\0"):
+        key, _, value = item.partition("\n")
+        name = key.partition(".")[2]
+        if name == "also":
+            opts.setdefault("also", []).append(value)
+        elif name in OPTION_KEYS:
+            opts[name] = value
+    for line in hook_text(repo).splitlines():
+        if "--update" not in line or line.lstrip().startswith("#"):
+            continue
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            continue
+        said: dict = {}
+        for flag, value in zip(words, words[1:]):
+            if flag == "--also":
+                said.setdefault("also", []).append(value)
+            elif flag in ("--machine", "--detail", "--country", "--ledger"):
+                said[flag[2:]] = value
+        if "--no-readme" in words:
+            said["readme"] = "false"
+        opts = {**said, **opts}
+    return opts
+
+
+def save_options(repo: Path, opts: dict) -> bool:
+    """The options given (the others stay as they were). False if git could not keep them."""
+    for name, value in opts.items():
+        if not value:
+            continue
+        git_out(repo, "config", "--local", "--unset-all", f"footprint-ai.{name}")
+        for v in value if isinstance(value, list) else [value]:
+            if git_out(repo, "config", "--local", "--add", f"footprint-ai.{name}", v) is None:
+                return False
+    return True
+
+
 HOOK = """#!/bin/sh
 # footprint-ai: the AI footprint of this repository updated at each commit
 # (its ledger, badge and summary, and the README block), from this machine's sessions.
@@ -624,6 +782,13 @@ def report(res: dict, grid: dict, coef: dict, coef_hash: str, replies: list[dict
     return "\n".join(lines)
 
 
+def given_options(a: argparse.Namespace) -> dict:
+    """The options of this command line that belong to the repository."""
+    return {"also": [str(Path(p).expanduser().resolve()) for p in a.also], "machine": a.machine, "detail": a.detail,
+            "country": a.country, "ledger": str(Path(a.ledger).expanduser().resolve()) if a.ledger else None,
+            "readme": "false" if a.no_readme else None}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="footprint-ai", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -663,13 +828,25 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --update: write nothing, exit 1 if the ledger, badge or README are out of date (for CI)")
     g.add_argument("--quiet", action="store_true", help="print nothing unless something goes wrong")
     g.add_argument("--merge-driver", nargs=4, metavar=("BASE", "OURS", "THEIRS", "PATH"), help=argparse.SUPPRESS)
+    r = ap.add_argument_group("several repositories (the list the app shows too)")
+    r.add_argument("--track", action="store_true", help="add the given repositories to the list to keep up to date; --also, --machine, "
+                   "--detail, --country, --ledger and --no-readme are kept in the clone's git config")
+    r.add_argument("--untrack", action="store_true", help="take the given repositories off the list (their files stay)")
+    r.add_argument("--look-in", action="append", default=[], metavar="FOLDER", help="also find the repositories inside this folder (they are only shown)")
+    r.add_argument("--overview", action="store_true", help="every repository's numbers and the total (writes nothing)")
+    r.add_argument("--update-all", action="store_true", help="--update for every repository on the list (never commits)")
     ap.add_argument("--version", action="version", version=f"footprint-ai {__version__}")
     a = ap.parse_args(argv)
 
     if a.merge_driver:
         return merge_driver(*a.merge_driver)
+    if a.track or a.untrack or a.look_in or a.overview or a.update_all:
+        import footprint_repos
+        return footprint_repos.command(a)
     repo = Path((a.repos or ["."])[0]).expanduser().resolve()
     if a.install_hook:
+        if not save_options(repo, given_options(a)):
+            print(f"footprint-ai: could not keep the options in {repo}'s git config (the hook has them).", file=sys.stderr)
         extra = [x for p in a.also for x in ("--also", str(Path(p).expanduser().resolve()))]
         extra += (["--detail", a.detail] if a.detail else []) + (["--machine", a.machine] if a.machine else [])
         where = install_hook(repo, extra, a.hook_branch)
@@ -677,6 +854,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if (a.update or a.from_ledger) and (a.all or len(a.repos) > 1):
         sys.exit("--update and --from-ledger work on one repository at a time.")
+    if a.update and not a.from_ledger:  # the repository's own options, where this command line says nothing
+        kept_opts = repo_options(repo)
+        a.also = a.also or kept_opts.get("also", [])
+        a.machine = a.machine or kept_opts.get("machine")
+        a.detail = a.detail or kept_opts.get("detail")
+        a.country = a.country or kept_opts.get("country")
+        a.ledger = a.ledger or kept_opts.get("ledger")
+        a.no_readme = a.no_readme or kept_opts.get("readme") == "false"
     until = f"{a.until}T23:59:59.999Z" if a.until and len(a.until) == 10 else a.until
     ledger_path = Path(a.ledger).expanduser() if a.ledger else repo / LEDGER_DIR / "ledger.json"
     uses_ledger = a.update or a.from_ledger
@@ -698,10 +883,8 @@ def main(argv: list[str] | None = None) -> int:
         ledger = load_ledger(ledger_path, a.detail)
         detail = ledger_detail(ledger)
         mid = machine_id(a.machine)
-        if replies and a.update and detail == "summary":
-            merged = (merge_machine(ledger, mid, replies), 0)
-        elif replies and a.update:
-            merged = merge_sessions(ledger, sessions_of(replies))
+        if a.update:
+            merged = count_into_ledger(ledger, replies, a.machine)
         records = ledger_records(ledger, a.since, until)
     else:
         records = replies
@@ -723,47 +906,11 @@ def main(argv: list[str] | None = None) -> int:
         table = table or owid_table(a.offline)
         extra.append(grid_intensity(table, w, a.year))
 
-    res = estimate(records, coef, grid["g_per_kwh"])
-    if uses_ledger:
-        # replies: the ledger's own count (records are per session and model)
-        res["replies"] = sum(r.get("replies", 1) for r in records)
+    res = ledger_estimate(records, coef, grid) if uses_ledger else estimate(records, coef, grid["g_per_kwh"])
 
     written = []
     if a.update:
-        est = {"method_version": coef.get("method_version"), "coefficients_sha256_12": coef_hash, "grid": grid,
-               "tokens": res["tokens"], "tokens_total": res["tokens_total"],
-               **{s: {k: float(f"{v:.4g}") for k, v in res[s].items()} for s in SCENARIOS}}
-        old = (ledger.get("estimate") or {})
-        same = {k: v for k, v in old.items() if k != "date"} == est
-        est["date"] = old.get("date") if same and old.get("date") else time.strftime("%Y-%m-%d", time.gmtime())
-        ledger["estimate"] = est
-        stale = []
-
-        def put(path: Path, text: str) -> None:
-            """Writes `path` if its text differs (--check: notes it instead)."""
-            if path.exists() and path.read_text(encoding="utf-8") == text:
-                written.append(path)
-                return
-            if a.check:
-                stale.append(path)
-                return
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-            written.append(path)
-
-        put(ledger_path, json.dumps(ledger, indent=1, ensure_ascii=False) + "\n")
-        badge = ledger_path.parent / "badge.svg"
-        put(badge, badge_svg("AI footprint", f"~{short(res['central']['kg_co2'])} kg CO₂e · {short(res['tokens_total'])} tokens", res["tokens_total"]))
-        summary = ledger_path.parent / "SUMMARY.md"
-        put(summary, summary_md(res, grid, est, ledger))
-        readme = find_readme(repo)
-        if readme and not a.no_readme:
-            try:
-                rel = os.path.relpath(badge, readme.parent).replace(os.sep, "/")
-                srel = os.path.relpath(summary, readme.parent).replace(os.sep, "/")
-                put(readme, put_readme_block(readme.read_text(encoding="utf-8"), readme_block(rel, srel)))
-            except ValueError as e:
-                sys.exit(f"footprint-ai: {e}")
+        written, _, stale = write_outputs(repo, ledger_path, ledger, res, grid, coef, coef_hash, not a.no_readme, a.check)
         if a.check:
             if stale:
                 print("footprint-ai: out of date (run footprint-ai --update locally and commit): "
@@ -774,7 +921,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if a.stage:
             import subprocess
-            subprocess.run(["git", "-C", str(repo), "add", "--", *[str(p) for p in written]], check=False)
+            inside = [str(p) for p in written if repo in p.resolve().parents]  # a ledger kept elsewhere isn't committed
+            if inside:
+                subprocess.run(["git", "-C", str(repo), "add", "--", *inside], check=False)
 
     if a.quiet:
         return 0
