@@ -152,10 +152,10 @@ class Ledger(Sessions):
         self.assertTrue(readme.startswith("# My project\n\n" + tf.MARK_START + "\n[![AI footprint](.footprint-ai/badge.svg)](.footprint-ai/SUMMARY.md)\n" + tf.MARK_END))
         summary = (repo / ".footprint-ai" / "SUMMARY.md").read_text()
         self.assertIn("about **1.3 k tokens**", summary)
-        self.assertIn("| Energy |", summary)
+        self.assertIn("| ⚡ Energy |", summary)
         self.assertIn("## What that compares to", summary)
         self.assertIn("Paris–London", summary)
-        self.assertIn("| Energy | kettles of 1 L boiled |", summary)
+        self.assertIn("| ⚡ Energy | 🫖 kettles of 1 L boiled |", summary)
         self.assertIn(tf.MARK_END + "\n\nSome words.", readme)
         # again: nothing changes (the date kept while the numbers are the same)
         before = {p: p.read_text() for p in (repo / "README.md", repo / ".footprint-ai" / "ledger.json")}
@@ -222,7 +222,7 @@ class Ledger(Sessions):
 
         self.assertEqual(check()[0], 0)
         ledger, summary, badge, readme = folder / "ledger.json", folder / "SUMMARY.md", folder / "badge.svg", repo / "README.md"
-        self.assertEqual(changed(summary, lambda t: t.replace("| Energy", "| ⚡ Power"))[0], 0)
+        self.assertEqual(changed(summary, lambda t: t.replace("Energy", "Power"))[0], 0)
         self.assertEqual(changed(readme, lambda t: t + "\nmore\n")[0], 0)
         code, said = changed(ledger, in_ledger(lambda d: d["estimate"].update(coefficients_sha256_12="older")))
         self.assertEqual(code, 0)

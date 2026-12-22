@@ -187,7 +187,7 @@ def load_coefficients(path: str | None) -> tuple[dict, str]:
     return json.loads(text), hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
-EQUIVALENT_OF = {"kg_co2": "CO₂e", "kwh": "Energy", "water_l": "Water"}
+EQUIVALENT_OF = {"kg_co2": "☁️ CO₂e", "kwh": "⚡ Energy", "water_l": "💧 Water"}
 
 
 def load_equivalents(path: str | None = None) -> list[dict]:
@@ -427,14 +427,14 @@ def summary_md(res: dict, grid: dict, est: dict, ledger: dict, extra: list[dict]
         f"<!-- footprint-ai tokens:{res['tokens_total']} -->",
         "# AI footprint",
         "",
-        f"This repository was built with about **{short(res['tokens_total'])} tokens** of AI assistance "
+        f"💬 This repository was built with about **{short(res['tokens_total'])} tokens** of AI assistance "
         f"({t['output']:,} generated; the rest is context the assistant read, {t['cache_read']:,} of it from its cache).",
         "",
         f"| Estimate | low | central | high |",
         f"|---|---|---|---|",
-        row("Energy", "kwh", "kWh"),
-        row(f"CO₂e ({grid['where']} grid{', ' + str(grid['year']) if grid.get('year') else ''}, {grid['g_per_kwh']:.0f} g/kWh)", "kg_co2", "kg"),
-        row("Water", "water_l", "L"),
+        row("⚡ Energy", "kwh", "kWh"),
+        row(f"☁️ CO₂e ({grid['where']} grid{', ' + str(grid['year']) if grid.get('year') else ''}, {grid['g_per_kwh']:.0f} g/kWh)", "kg_co2", "kg"),
+        row("💧 Water", "water_l", "L"),
         "",
         "The token counts are exact; the energy per token is an assumption (no provider publishes it), "
         "so read the range, not the central figure alone.",
@@ -448,7 +448,7 @@ def summary_md(res: dict, grid: dict, est: dict, ledger: dict, extra: list[dict]
         for e in eq:
             kind = EQUIVALENT_OF[e["of"]] if e["of"] != shown else ""
             shown = e["of"]
-            lines.append(f"| {kind} | {e['label']} | "
+            lines.append(f"| {kind} | {(str(e.get('icon') or '') + ' ' + e['label']).strip()} | "
                          + " | ".join((f"**{how_many(res[k][e['of']] / e['per'])}**" if k == "central"
                                        else how_many(res[k][e['of']] / e['per'])) for k in SCENARIOS) + " |")
         lines += ["", "Typical values from public sources, to give a sense of scale, not a measurement: each one's source is in "
