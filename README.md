@@ -2,6 +2,10 @@
 
 # footprint-ai
 
+<!-- footprint-ai:start -->
+[![AI footprint](.footprint-ai/badge.svg)](.footprint-ai/SUMMARY.md)
+<!-- footprint-ai:end -->
+
 How many tokens an AI coding assistant used on your repository, and a rough,
 reproducible estimate of the energy, CO₂ and water behind them.
 
