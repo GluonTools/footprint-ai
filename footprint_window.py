@@ -467,7 +467,8 @@ class Window(Adw.ApplicationWindow):
                 text, meaning = repos.HOOK_SAYS[r["hook_state"]]
                 hook.set_subtitle(f"{meaning}: {home_path(r['hook_copy'])}")
                 hook.add_suffix(chip(f"⚠ {text}", "warn"))
-                b = Gtk.Button(label="Use this one", valign=Gtk.Align.CENTER, tooltip_text=home_path(here))
+                b = Gtk.Button(label="Update hook", valign=Gtk.Align.CENTER,
+                               tooltip_text=f"Make it run this copy: {home_path(here)}")
                 b.connect("clicked", lambda *_: self.change(
                     lambda: core.point_hook_here(Path(path)) or f"{Path(path).name}'s hook now runs this copy"))
                 hook.add_suffix(b)

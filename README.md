@@ -204,7 +204,7 @@ python3 footprint_window.py
 ```
 
 Opening it updates the tracked repositories; turn that off with **Update When Opened** in the menu.
-A repository whose commit hook runs another copy of footprint-ai (a clone, before you installed the package) has a warning in the list: **Old hook**, **Hook broken** (that copy is gone) or **Other hook** (not older, but not this one). Its page has a button to use this one.
+A repository whose commit hook runs another copy of footprint-ai (a clone, before you installed the package) has a warning in the list: **Old hook**, **Hook broken** (that copy is gone) or **Other hook** (not older, but not this one). Its page has an **Update hook** button, which makes it run this one.
 
 Once a day, the app asks GitHub for the number of the latest version, and says when there is a newer one. It sends nothing about you
 and installs nothing. Turn it off with **Check for New Versions** in the menu.
