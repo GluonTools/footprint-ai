@@ -478,8 +478,10 @@ def readme_block(badge_rel: str, summary_rel: str) -> str:
 
 def put_readme_block(text: str, block: str) -> str:
     """The block between the markers replaced; none yet: put under the first # heading (or at the top)."""
-    if MARK_START in text or MARK_END in text:
-        i, j = text.find(MARK_START), text.find(MARK_END)
+    # markers quoted as code (as this tool's own README does) are not the block
+    plain = re.sub(r"^(```|~~~).*?^\1|`[^`\n]+`", lambda m: " " * len(m.group()), text, flags=re.M | re.S)
+    if MARK_START in plain or MARK_END in plain:
+        i, j = plain.find(MARK_START), plain.find(MARK_END)
         if i < 0 or j < i:
             raise ValueError(f"the README has a broken footprint-ai block ({MARK_START} … {MARK_END}): fix or remove it")
         return text[:i] + block + text[j + len(MARK_END):]

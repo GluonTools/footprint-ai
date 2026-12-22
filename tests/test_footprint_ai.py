@@ -211,6 +211,13 @@ class Ledger(Sessions):
         with self.assertRaises(ValueError):
             tf.put_readme_block("x " + tf.MARK_END + " y " + tf.MARK_START, "B")
 
+    def test_readme_that_talks_about_the_markers(self):
+        s, e = tf.MARK_START, tf.MARK_END
+        text = f"# T\n\nBetween `{s}` and `{e}`:\n\n```html\n{s}\nx\n{e}\n```\n"
+        once = tf.put_readme_block(text, f"{s}\nB\n{e}")
+        self.assertEqual(once, text.replace("# T\n", f"# T\n\n{s}\nB\n{e}\n", 1))
+        self.assertEqual(tf.put_readme_block(once, f"{s}\nC\n{e}"), once.replace("\nB\n", "\nC\n"))
+
     def test_hook_installed_once(self):
         repo = self.make_repo()
         with contextlib.redirect_stdout(io.StringIO()):

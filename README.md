@@ -128,9 +128,7 @@ This writes three things in the repository, to commit with it:
   - A repository that moved: `--also /its/old/path` counts the sessions recorded under its old place as well (repeatable). Give it to `--install-hook` too, and the hook keeps it.
 - **`.footprint-ai/badge.svg`**: a badge (![badge](docs/badge-example.svg)) drawn by the tool, not by a badge service.
 - **`.footprint-ai/SUMMARY.md`**: what the badge stands for: the tokens, the energy, CO₂e and water as low / central / high, the grid, the method version and the date.
-- **A block in your README**, between `<!-- footprint-ai:start -->
-[![AI footprint](.footprint-ai/badge.svg)](.footprint-ai/SUMMARY.md)
-<!-- footprint-ai:end -->`: the badge, linking to the summary.
+- **A block in your README**, between `<!-- footprint-ai:start -->` and `<!-- footprint-ai:end -->`: the badge, linking to the summary.
   - The block doesn't change when the numbers do, so branches never conflict on it.
   - The first time, it goes under the README's first `#` heading. Move it where you like (next to your other badges); later updates replace only what is between the markers.
   - `--no-readme` leaves the README alone.
