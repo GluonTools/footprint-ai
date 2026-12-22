@@ -381,13 +381,16 @@ def short(n: float) -> str:
     return f"{n:.2g}" if n else "0"  # small amounts keep two significant digits (0.0042, 1.3)
 
 
-def badge_svg(label: str, value: str) -> str:
-    """A flat badge drawn here (no badge service sees the numbers)."""
+TOKENS_MARK = re.compile(r"<!-- footprint-ai tokens:(\d+) -->")
+
+
+def badge_svg(label: str, value: str, tokens: int = 0) -> str:
+    """A flat badge drawn here (no badge service sees the numbers); its token count in a comment (for merging)."""
     esc = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     w = lambda t: int(len(t) * 6.6 + 12)
     lw, vw = w(label), w(value)
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{lw + vw}" height="20" role="img" aria-label="{esc(label)}: {esc(value)}">'
-            f'<title>{esc(label)}: {esc(value)}</title>'
+            f'<!-- footprint-ai tokens:{int(tokens)} --><title>{esc(label)}: {esc(value)}</title>'
             f'<linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>'
             f'<clipPath id="r"><rect width="{lw + vw}" height="20" rx="3" fill="#fff"/></clipPath>'
             f'<g clip-path="url(#r)"><rect width="{lw}" height="20" fill="#555"/><rect x="{lw}" width="{vw}" height="20" fill="#2e7d32"/>'
@@ -396,17 +399,44 @@ def badge_svg(label: str, value: str) -> str:
             f'<text x="{lw / 2}" y="14">{esc(label)}</text><text x="{lw + vw / 2}" y="14">{esc(value)}</text></g></svg>\n')
 
 
-def summary_line(res: dict, grid: dict, when: str) -> str:
+def summary_md(res: dict, grid: dict, est: dict, ledger: dict, extra: list[dict] | None = None) -> str:
+    """.footprint-ai/SUMMARY.md: what the badge says, with the ranges, the method and how to update it."""
     lo, c, hi = res["low"], res["central"], res["high"]
-    return (f"Built with about {short(res['tokens_total'])} tokens of AI assistance: roughly "
-            f"{short(c['kwh'])} kWh ({short(lo['kwh'])}–{short(hi['kwh'])}), "
-            f"{short(c['kg_co2'])} kg CO₂e ({short(lo['kg_co2'])}–{short(hi['kg_co2'])}, {grid['where']} grid) and "
-            f"{short(c['water_l'])} L of water ({short(lo['water_l'])}–{short(hi['water_l'])}). "
-            f"Estimated with [footprint-ai]({REPO_URL}), {when}.")
+    t = res["tokens"]
+    row = lambda name, key, unit: f"| {name} | {short(lo[key])} {unit} | **{short(c[key])} {unit}** | {short(hi[key])} {unit} |"
+    machines = ledger.get("machines") or {}
+    manual = ledger.get("manual") or []
+    lines = [
+        f"<!-- footprint-ai tokens:{res['tokens_total']} -->",
+        "# AI footprint",
+        "",
+        f"This repository was built with about **{short(res['tokens_total'])} tokens** of AI assistance "
+        f"({t['output']:,} generated; the rest is context the assistant read, {t['cache_read']:,} of it from its cache).",
+        "",
+        f"| Estimate | low | central | high |",
+        f"|---|---|---|---|",
+        row("Energy", "kwh", "kWh"),
+        row(f"CO₂e ({grid['where']} grid{', ' + str(grid['year']) if grid.get('year') else ''}, {grid['g_per_kwh']:.0f} g/kWh)", "kg_co2", "kg"),
+        row("Water", "water_l", "L"),
+        "",
+        "The token counts are exact; the energy per token is an assumption (no provider publishes it), "
+        "so read the range, not the central figure alone.",
+        "",
+        f"- Counted on {len(machines)} machine(s)" if machines else f"- Counted from {len(ledger.get('sessions') or {})} session(s)",
+    ]
+    if manual:
+        lines.append(f"- Plus {len(manual)} entr{'y' if len(manual) == 1 else 'ies'} added by hand")
+    lines += [
+        f"- Method v{est.get('method_version')}, coefficients {est.get('coefficients_sha256_12')}, updated {est.get('date')}",
+        f"- Computed by [footprint-ai]({REPO_URL}) from `.footprint-ai/ledger.json` (no prompts, code or paths are kept).",
+        "",
+    ]
+    return "\n".join(lines)
 
 
-def readme_block(badge_rel: str, line: str) -> str:
-    return f"{MARK_START}\n![AI footprint]({badge_rel})\n\n{line}\n{MARK_END}"
+def readme_block(badge_rel: str, summary_rel: str) -> str:
+    """The README's block: the badge, linking to the summary (it doesn't change with the numbers: no merge conflicts)."""
+    return f"{MARK_START}\n[![AI footprint]({badge_rel})]({summary_rel})\n{MARK_END}"
 
 
 def put_readme_block(text: str, block: str) -> str:
@@ -431,10 +461,13 @@ def find_readme(repo: Path) -> Path | None:
 
 HOOK = """#!/bin/sh
 # footprint-ai: the AI footprint of this repository updated at each commit
-# (its ledger, its badge, the README's block), from this machine's sessions.
+# (its ledger, badge and summary, and the README block), from this machine's sessions.
 {branch}{cmd} --update --stage --quiet "$(git rev-parse --show-toplevel)"{extra} || echo "footprint-ai: not updated (see above)" >&2
 exit 0
 """
+
+
+MERGED_FILES = ("ledger.json", "badge.svg", "SUMMARY.md")
 
 
 def install_hook(repo: Path, extra: list[str], branch: str | None = None) -> str:
@@ -452,7 +485,54 @@ def install_hook(repo: Path, extra: list[str], branch: str | None = None) -> str
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_text(HOOK.format(cmd=cmd, extra=tail, branch=only), encoding="utf-8")
     hook.chmod(0o755)
+    install_merge_driver(repo, cmd)
     return str(hook)
+
+
+def install_merge_driver(repo: Path, cmd: str) -> None:
+    """Branches that both updated the footprint merge without conflicts: .gitattributes (committed) names
+    the driver for the generated files; this clone's git config says what runs it."""
+    import subprocess
+    attrs = repo / ".gitattributes"
+    have = attrs.read_text(encoding="utf-8") if attrs.exists() else ""
+    want = [f"{LEDGER_DIR}/{name} merge=footprint-ai" for name in MERGED_FILES]
+    missing = [w for w in want if w not in have.splitlines()]
+    if missing:
+        attrs.write_text(have + ("" if not have or have.endswith("\n") else "\n") + "\n".join(missing) + "\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "config", "merge.footprint-ai.name", "footprint-ai: keeps the later count"], check=False)
+    subprocess.run(["git", "-C", str(repo), "config", "merge.footprint-ai.driver", f"{cmd} --merge-driver %O %A %B %P"], check=False)
+
+
+def merge_driver(base: str, ours: str, theirs: str, path: str) -> int:
+    """git's merge driver for the generated files: the result in `ours`. A ledger: per machine, the side
+    that counted further (its count includes the other's: counting is per machine, not per branch);
+    per session, each count the larger; manual entries from both. The badge and summary: the side with
+    more tokens (the next update redraws them from the merged ledger)."""
+    a_text, b_text = Path(ours).read_text(encoding="utf-8"), Path(theirs).read_text(encoding="utf-8")
+    if path.endswith(".json"):
+        try:
+            a, b = json.loads(a_text), json.loads(b_text)
+        except ValueError:
+            return 1
+        for mid, m in (b.get("machines") or {}).items():
+            mine = (a.setdefault("machines", {})).get(mid)
+            if mine is None or (m.get("through") or "") > (mine.get("through") or ""):
+                a["machines"][mid] = m
+        if b.get("sessions"):
+            merge_sessions(a, b["sessions"])
+        for entry in b.get("manual") or []:
+            if entry not in (a.setdefault("manual", [])):
+                a["manual"].append(entry)
+        if ((b.get("estimate") or {}).get("tokens_total") or 0) > ((a.get("estimate") or {}).get("tokens_total") or 0):
+            a["estimate"] = b["estimate"]
+        Path(ours).write_text(json.dumps(a, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        return 0
+    count = lambda t: int(m.group(1)) if (m := TOKENS_MARK.search(t)) else -1
+    if count(a_text) < 0 and count(b_text) < 0:
+        return 1
+    if count(b_text) > count(a_text):
+        Path(ours).write_text(b_text, encoding="utf-8")
+    return 0
 
 
 def shlex_join(parts: list[str]) -> str:
@@ -531,7 +611,7 @@ def main(argv: list[str] | None = None) -> int:
     g = ap.add_argument_group("keeping it in the repository")
     g.add_argument("--update", action="store_true",
                    help="merge this machine's sessions into the repository's ledger (.footprint-ai/ledger.json), "
-                        "then write its badge and the README's block")
+                        "then write its badge, its summary and the README block")
     g.add_argument("--from-ledger", action="store_true",
                    help="use only the ledger, no sessions (e.g. in CI); with --update: rewrite the badge and README from it")
     g.add_argument("--ledger", help="the ledger file (default: <repo>/.footprint-ai/ledger.json)")
@@ -548,9 +628,12 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--check", action="store_true",
                    help="with --update: write nothing, exit 1 if the ledger, badge or README are out of date (for CI)")
     g.add_argument("--quiet", action="store_true", help="print nothing unless something goes wrong")
+    g.add_argument("--merge-driver", nargs=4, metavar=("BASE", "OURS", "THEIRS", "PATH"), help=argparse.SUPPRESS)
     ap.add_argument("--version", action="version", version=f"footprint-ai {__version__}")
     a = ap.parse_args(argv)
 
+    if a.merge_driver:
+        return merge_driver(*a.merge_driver)
     repo = Path((a.repos or ["."])[0]).expanduser().resolve()
     if a.install_hook:
         extra = [x for p in a.also for x in ("--also", str(Path(p).expanduser().resolve()))]
@@ -636,12 +719,15 @@ def main(argv: list[str] | None = None) -> int:
 
         put(ledger_path, json.dumps(ledger, indent=1, ensure_ascii=False) + "\n")
         badge = ledger_path.parent / "badge.svg"
-        put(badge, badge_svg("AI footprint", f"~{short(res['central']['kg_co2'])} kg CO₂e · {short(res['tokens_total'])} tokens"))
+        put(badge, badge_svg("AI footprint", f"~{short(res['central']['kg_co2'])} kg CO₂e · {short(res['tokens_total'])} tokens", res["tokens_total"]))
+        summary = ledger_path.parent / "SUMMARY.md"
+        put(summary, summary_md(res, grid, est, ledger))
         readme = find_readme(repo)
         if readme and not a.no_readme:
             try:
                 rel = os.path.relpath(badge, readme.parent).replace(os.sep, "/")
-                put(readme, put_readme_block(readme.read_text(encoding="utf-8"), readme_block(rel, summary_line(res, grid, est["date"]))))
+                srel = os.path.relpath(summary, readme.parent).replace(os.sep, "/")
+                put(readme, put_readme_block(readme.read_text(encoding="utf-8"), readme_block(rel, srel)))
             except ValueError as e:
                 sys.exit(f"footprint-ai: {e}")
         if a.check:

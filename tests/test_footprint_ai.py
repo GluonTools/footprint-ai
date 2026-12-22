@@ -137,7 +137,10 @@ class Ledger(Sessions):
         self.assertNotIn("T10:00", text)  # no time of day
         self.assertIn("<svg", (repo / ".footprint-ai" / "badge.svg").read_text())
         readme = (repo / "README.md").read_text()
-        self.assertTrue(readme.startswith("# My project\n\n" + tf.MARK_START + "\n![AI footprint](.footprint-ai/badge.svg)"))
+        self.assertTrue(readme.startswith("# My project\n\n" + tf.MARK_START + "\n[![AI footprint](.footprint-ai/badge.svg)](.footprint-ai/SUMMARY.md)\n" + tf.MARK_END))
+        summary = (repo / ".footprint-ai" / "SUMMARY.md").read_text()
+        self.assertIn("about **1.3 k tokens**", summary)
+        self.assertIn("| Energy |", summary)
         self.assertIn(tf.MARK_END + "\n\nSome words.", readme)
         # again: nothing changes (the date kept while the numbers are the same)
         before = {p: p.read_text() for p in (repo / "README.md", repo / ".footprint-ai" / "ledger.json")}
@@ -170,7 +173,8 @@ class Ledger(Sessions):
         data = json.loads(out.getvalue())
         self.assertEqual(data["source"], "ledger")
         self.assertEqual(data["tokens"]["output"], 62 + 1000)
-        self.assertIn("2.3 k tokens", (repo / "README.md").read_text())  # 1,272 counted + 1,000 by hand
+        self.assertIn("2.3 k tokens", (repo / ".footprint-ai" / "badge.svg").read_text())  # 1,272 counted + 1,000 by hand
+        self.assertIn("Plus 1 entry added by hand", (repo / ".footprint-ai" / "SUMMARY.md").read_text())
 
     def test_check_for_ci_writes_nothing_and_fails_when_out_of_date(self):
         repo = self.make_repo()
@@ -178,11 +182,11 @@ class Ledger(Sessions):
         quiet = lambda *x: contextlib.redirect_stderr(io.StringIO())
         args = [str(repo), "--from-ledger", "--update", "--check", "--quiet", "--claude-dir", str(self.root / "nowhere")]
         self.assertEqual(tf.main(args), 0)  # the grid kept in the ledger: no download, the same numbers
-        readme = repo / "README.md"
-        readme.write_text(readme.read_text().replace("tokens of AI", "tokens of hand-edited AI"))
+        summary = repo / ".footprint-ai" / "SUMMARY.md"
+        summary.write_text(summary.read_text().replace("tokens** of AI", "tokens** of hand-edited AI"))
         with quiet():
             self.assertEqual(tf.main(args), 1)
-        self.assertIn("hand-edited", readme.read_text())  # nothing written
+        self.assertIn("hand-edited", summary.read_text())  # nothing written
 
     def test_readme_block_replaced_in_place_and_broken_one_refused(self):
         text = "# T\n\nintro\n\n" + tf.MARK_START + "\nold\n" + tf.MARK_END + "\n\nrest\n"
@@ -276,6 +280,38 @@ class Summary(Ledger):
         self.cli(str(repo), "--update")
         with self.assertRaises(SystemExit):
             tf.main([str(repo), "--update", "--detail", "sessions", "--claude-dir", str(self.root), "--grid", "300"])
+
+    def test_branches_that_both_updated_merge_without_conflict(self):
+        """git's merge driver: the later checkpoint per machine, the larger badge and summary."""
+        tmp = Path(self.tmp.name)
+        led = lambda through, out, manual=(): {"schema": 1, "detail": "summary", "manual": list(manual), "estimate": {"tokens_total": out},
+                                              "machines": {"laptop": {"through": through, "digest": through, "replies": 1, "models": {"m": {"output": out}}}}}
+        base, ours, theirs = tmp / "b.json", tmp / "o.json", tmp / "t.json"
+        base.write_text(json.dumps(led("2026-01-01", 10)))
+        ours.write_text(json.dumps(led("2026-01-05", 50, [{"label": "a"}])))
+        theirs.write_text(json.dumps({**led("2026-01-09", 90, [{"label": "b"}]),
+                                      "machines": {**led("2026-01-09", 90)["machines"], "desktop": {"through": "2026-01-02", "models": {}}}}))
+        self.assertEqual(tf.main(["--merge-driver", str(base), str(ours), str(theirs), ".footprint-ai/ledger.json"]), 0)
+        merged = json.loads(ours.read_text())
+        self.assertEqual(merged["machines"]["laptop"]["through"], "2026-01-09")
+        self.assertIn("desktop", merged["machines"])
+        self.assertEqual([m["label"] for m in merged["manual"]], ["a", "b"])
+        self.assertEqual(merged["estimate"]["tokens_total"], 90)
+        bo, bt = tmp / "o.svg", tmp / "t.svg"
+        bo.write_text(tf.badge_svg("AI footprint", "small", 100))
+        bt.write_text(tf.badge_svg("AI footprint", "large", 200))
+        self.assertEqual(tf.main(["--merge-driver", str(base), str(bo), str(bt), ".footprint-ai/badge.svg"]), 0)
+        self.assertIn("large", bo.read_text())
+
+    def test_hook_installs_the_merge_driver(self):
+        repo = self.make_repo()
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            tf.main([str(repo), "--install-hook"])
+        self.assertIn(".footprint-ai/ledger.json merge=footprint-ai", (repo / ".gitattributes").read_text())
+        driver = subprocess.run(["git", "-C", str(repo), "config", "merge.footprint-ai.driver"], capture_output=True, text=True).stdout
+        self.assertIn("--merge-driver %O %A %B %P", driver)
 
     def test_hook_carries_also_and_branch(self):
         repo = self.make_repo()

@@ -116,8 +116,10 @@ This writes three things in the repository, to commit with it:
   - The last estimate is kept in it too, with the grid, the method version and the coefficients' hash.
   - A repository that moved: `--also /its/old/path` counts the sessions recorded under its old place as well (repeatable). Give it to `--install-hook` too, and the hook keeps it.
 - **`.footprint-ai/badge.svg`**: a badge (![badge](docs/badge-example.svg)) drawn by the tool, not by a badge service.
-- **A block in your README**, between `<!-- footprint-ai:start -->` and `<!-- footprint-ai:end -->`: the badge and one line ("Built with about 2.6 B tokens of AI assistance: roughly 27 kWh (5.2–162), 10 kg CO₂e …").
-  - The first time, it goes under the README's first `#` heading. Move it where you like; later updates replace only what is between the markers.
+- **`.footprint-ai/SUMMARY.md`**: what the badge stands for: the tokens, the energy, CO₂e and water as low / central / high, the grid, the method version and the date.
+- **A block in your README**, between `<!-- footprint-ai:start -->` and `<!-- footprint-ai:end -->`: the badge, linking to the summary.
+  - The block doesn't change when the numbers do, so branches never conflict on it.
+  - The first time, it goes under the README's first `#` heading. Move it where you like (next to your other badges); later updates replace only what is between the markers.
   - `--no-readme` leaves the README alone.
 
 Run it again whenever you like; when nothing changed, nothing is rewritten.
@@ -126,7 +128,10 @@ Run it again whenever you like; when nothing changed, nothing is rewritten.
 
 Your sessions are only on your machine, so the counting has to happen there.
 
-- **A git hook**: `python3 footprint_ai.py --install-hook /path/to/your/repo` adds a `pre-commit` hook (`--hook-branch main`: only on commits to main, so the README block doesn't differ between branches). Each commit then updates the ledger, badge and README and adds them to the commit.
+- **A git hook**: `python3 footprint_ai.py --install-hook /path/to/your/repo` adds a `pre-commit` hook. Each commit, on any branch, then updates the ledger, badge and summary and adds them to the commit (`--hook-branch main`: only on commits to main).
+  - It also sets up a **merge driver**: `.gitattributes` (commit it) names it for the three generated files, and the clone's git config says what runs it.
+  - When two branches both updated the footprint, merging them keeps, per machine, the side that counted further. That side includes the other's count, since counting is per machine, not per branch. The badge and summary keep the side with more tokens. So merges never conflict on them.
+  - Each clone that commits runs `--install-hook` once. A clone without the driver merges these files as plain text, and may have to re-run `--update` after a conflict.
   - It never blocks a commit: if something goes wrong, it says so and the commit goes on.
   - An existing hook is never replaced (it tells you the line to add).
 - **Or a Claude Code hook**, updating after each session. In the repository's `.claude/settings.json`:
