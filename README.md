@@ -190,7 +190,7 @@ Opening it updates the tracked repositories; turn that off with **Update When Op
 
 ### In CI (tests, releases, pushes)
 
-A CI machine has none of your sessions. It can't count, but it can **check** that what is committed agrees with the ledger, without writing anything:
+A CI machine has none of your sessions. It can't count, but it can **check** that the committed numbers agree with each other, without writing anything:
 
 ```yaml
 # .github/workflows/footprint.yml
@@ -206,9 +206,16 @@ jobs:
       - uses: GluonTools/footprint-ai@<a commit sha or tag>
 ```
 
+It checks the numbers, not the wording, so a newer footprint-ai writing the summary differently doesn't fail it:
+
+- the ledger's counts add up to the total it was estimated for, and the energy, CO₂e and water follow from them (if it was estimated with other coefficients than the check's, it says so and skips this);
+- the badge and `SUMMARY.md` were made for that same total (each has its token count in a comment);
+- the README has its block (unless the ledger was written with `--no-readme`).
+
 The same check anywhere else: `python3 footprint_ai.py --from-ledger --update --check .` (exit 1 when out of date).
 
-- `--from-ledger` uses the grid the ledger was estimated with, so a new year of grid data doesn't fail the check.
+- It uses the grid the ledger was estimated with, so a new year of grid data doesn't fail it.
+- Without `--from-ledger`, on your machine, it also fails if there are replies the ledger doesn't count yet.
 - `--from-ledger --update` without `--check` rewrites the badge and README from the ledger (e.g. with new coefficients). A CI job doing that and committing would need write access to the repository: prefer doing it locally.
 
 ## Security and privacy

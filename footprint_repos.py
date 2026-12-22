@@ -290,7 +290,7 @@ def update_repo(repo: Path, m: Method) -> dict:
         c = count_repo(repo, m)
         if not c["records"]:
             return {**out, "state": "empty", "message": "no usage found yet"}
-        _, changed, _ = core.write_outputs(repo, c["ledger_path"], copy.deepcopy(c["ledger"]), c["res"], c["grid"], m.coef,
+        _, changed = core.write_outputs(repo, c["ledger_path"], copy.deepcopy(c["ledger"]), c["res"], c["grid"], m.coef,
                                            m.coef_hash, readme=c["opts"].get("readme") != "false")
     except FAILURES as e:
         return {**out, "message": str(e) or type(e).__name__}

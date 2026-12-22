@@ -1,5 +1,5 @@
 name: footprint-ai check
-description: Checks that a repository's AI footprint (its ledger, badge and README block) is up to date. Reads only the committed ledger; writes nothing.
+description: Checks that the numbers of a repository's AI footprint (its ledger, badge, summary and README block) agree. Reads only the committed ledger; writes nothing.
 branding:
   icon: activity
   color: green

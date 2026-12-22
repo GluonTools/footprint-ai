@@ -191,17 +191,64 @@ class Ledger(Sessions):
         self.assertIn("2.3 k tokens", (repo / ".footprint-ai" / "badge.svg").read_text())  # 1,272 counted + 1,000 by hand
         self.assertIn("Plus 1 entry added by hand", (repo / ".footprint-ai" / "SUMMARY.md").read_text())
 
-    def test_check_for_ci_writes_nothing_and_fails_when_out_of_date(self):
+    def test_check_for_ci_looks_at_the_numbers_not_the_wording(self):
         repo = self.make_repo()
         self.cli(str(repo), "--update")
-        quiet = lambda *x: contextlib.redirect_stderr(io.StringIO())
-        args = [str(repo), "--from-ledger", "--update", "--check", "--quiet", "--claude-dir", str(self.root / "nowhere")]
-        self.assertEqual(tf.main(args), 0)  # the grid kept in the ledger: no download, the same numbers
-        summary = repo / ".footprint-ai" / "SUMMARY.md"
-        summary.write_text(summary.read_text().replace("tokens** of AI", "tokens** of hand-edited AI"))
-        with quiet():
-            self.assertEqual(tf.main(args), 1)
-        self.assertIn("hand-edited", summary.read_text())  # nothing written
+        folder = repo / ".footprint-ai"
+        args = [str(repo), "--from-ledger", "--update", "--check", "--claude-dir", str(self.root / "nowhere")]
+
+        def check(*more):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                return tf.main(args + list(more)), out.getvalue() + err.getvalue()
+
+        def changed(path, change):
+            """The check's answer with `path` changed, and `path` left as the check found it."""
+            before = path.read_text()
+            path.write_text(change(before))
+            self.assertNotEqual(path.read_text(), before)
+            now = path.read_text()
+            answer = check()
+            self.assertEqual(path.read_text(), now)  # nothing written
+            path.write_text(before)
+            return answer
+
+        def in_ledger(change):
+            def f(text):
+                d = json.loads(text)
+                change(d)
+                return json.dumps(d)
+            return f
+
+        self.assertEqual(check()[0], 0)
+        ledger, summary, badge, readme = folder / "ledger.json", folder / "SUMMARY.md", folder / "badge.svg", repo / "README.md"
+        self.assertEqual(changed(summary, lambda t: t.replace("| Energy", "| ⚡ Power"))[0], 0)
+        self.assertEqual(changed(readme, lambda t: t + "\nmore\n")[0], 0)
+        code, said = changed(ledger, in_ledger(lambda d: d["estimate"].update(coefficients_sha256_12="older")))
+        self.assertEqual(code, 0)
+        self.assertIn("other coefficients", said)
+        for path, change in ((summary, lambda t: t.replace("tokens:1272", "tokens:1")), (badge, lambda t: t.replace("tokens:1272", "tokens:1")),
+                             (ledger, in_ledger(lambda d: d["manual"].append({"output": 5}))),
+                             (ledger, in_ledger(lambda d: d["estimate"]["central"].update(kwh=99))),
+                             (ledger, in_ledger(lambda d: d.pop("estimate"))),
+                             (readme, lambda t: t.replace(tf.MARK_START, "").replace(tf.MARK_END, "")),
+                             (readme, lambda t: t.replace(tf.MARK_END, ""))):
+            code, said = changed(path, change)
+            self.assertEqual(code, 1, path)
+            self.assertIn("out of date", said)
+        summary.unlink()
+        self.assertEqual(check()[0], 1)
+
+    def test_check_knows_the_readme_was_left_alone_and_counts_new_replies_here(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update", "--no-readme")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(tf.main([str(repo), "--from-ledger", "--update", "--check"]), 0)
+            here = [str(repo), "--update", "--check", "--claude-dir", str(self.root)]
+            self.assertEqual(tf.main(here), 0)
+            proj = self.root / "projects" / tf.encode_project(repo.resolve())
+            (proj / "late.jsonl").write_text(reply("m9", t="2027-01-01T00:00:00Z", output_tokens=9) + "\n")
+            self.assertEqual(tf.main(here), 1)
 
     def test_readme_block_replaced_in_place_and_broken_one_refused(self):
         text = "# T\n\nintro\n\n" + tf.MARK_START + "\nold\n" + tf.MARK_END + "\n\nrest\n"

@@ -283,7 +283,7 @@ def load_ledger(path: Path, detail: str | None = None) -> dict:
         sys.exit(f"{path} keeps its counts by {'session' if have == 'sessions' else 'machine'} (detail: {have}); "
                  f"it can't change to '{detail}' (start a new ledger with --ledger to do that).")
     base = empty_ledger(detail or have)
-    base.update({k: v for k, v in data.items() if k in ("sessions", "machines", "manual", "estimate", "about", "extra")})
+    base.update({k: v for k, v in data.items() if k in ("sessions", "machines", "manual", "estimate", "about", "extra", "readme")})
     return base
 
 
@@ -476,15 +476,22 @@ def readme_block(badge_rel: str, summary_rel: str) -> str:
     return f"{MARK_START}\n[![AI footprint]({badge_rel})]({summary_rel})\n{MARK_END}"
 
 
+def find_readme_block(text: str) -> tuple[int, int] | None:
+    """Where the block is (start, end); None without one. Markers quoted as code (as this tool's own README does) don't count."""
+    plain = re.sub(r"^(```|~~~).*?^\1|`[^`\n]+`", lambda m: " " * len(m.group()), text, flags=re.M | re.S)
+    i, j = plain.find(MARK_START), plain.find(MARK_END)
+    if i < 0 and j < 0:
+        return None
+    if i < 0 or j < i:
+        raise ValueError(f"the README has a broken footprint-ai block ({MARK_START} … {MARK_END}): fix or remove it")
+    return i, j + len(MARK_END)
+
+
 def put_readme_block(text: str, block: str) -> str:
     """The block between the markers replaced; none yet: put under the first # heading (or at the top)."""
-    # markers quoted as code (as this tool's own README does) are not the block
-    plain = re.sub(r"^(```|~~~).*?^\1|`[^`\n]+`", lambda m: " " * len(m.group()), text, flags=re.M | re.S)
-    if MARK_START in plain or MARK_END in plain:
-        i, j = plain.find(MARK_START), plain.find(MARK_END)
-        if i < 0 or j < i:
-            raise ValueError(f"the README has a broken footprint-ai block ({MARK_START} … {MARK_END}): fix or remove it")
-        return text[:i] + block + text[j + len(MARK_END):]
+    at_ = find_readme_block(text)
+    if at_:
+        return text[:at_[0]] + block + text[at_[1]:]
     lines = text.split("\n")
     at = next((k + 1 for k, l in enumerate(lines) if l.startswith("# ")), 0)
     after = [""] if at < len(lines) and lines[at] != "" else []
@@ -537,9 +544,8 @@ def write_whole(path: Path, text: str) -> None:
 
 
 def write_outputs(repo: Path, ledger_path: Path, ledger: dict, res: dict, grid: dict, coef: dict, coef_hash: str,
-                  readme: bool = True, check: bool = False) -> tuple[list[Path], list[Path], list[Path]]:
-    """The ledger, badge, summary and README block written where their text differs (check: nothing written).
-    (all of them, the ones that changed, the ones out of date when checking)."""
+                  readme: bool = True) -> tuple[list[Path], list[Path]]:
+    """The ledger, badge, summary and README block written where their text differs. (all of them, the ones that changed)."""
     est = {"method_version": coef.get("method_version"), "coefficients_sha256_12": coef_hash, "grid": grid,
            "tokens": res["tokens"], "tokens_total": res["tokens_total"],
            **{s: {k: float(f"{v:.4g}") for k, v in res[s].items()} for s in SCENARIOS}}
@@ -547,16 +553,15 @@ def write_outputs(repo: Path, ledger_path: Path, ledger: dict, res: dict, grid: 
     same = {k: v for k, v in old.items() if k != "date"} == est
     est["date"] = old.get("date") if same and old.get("date") else time.strftime("%Y-%m-%d", time.gmtime())
     ledger["estimate"] = est
+    ledger.pop("readme", None)
+    if not readme:
+        ledger["readme"] = False  # said in the ledger, so that --check elsewhere doesn't ask for the block
     files: list[Path] = []
     changed: list[Path] = []
-    stale: list[Path] = []
 
     def put(path: Path, text: str) -> None:
         if path.exists() and path.read_text(encoding="utf-8") == text:
             files.append(path)
-            return
-        if check:
-            stale.append(path)
             return
         write_whole(path, text)
         files.append(path)
@@ -575,7 +580,46 @@ def write_outputs(repo: Path, ledger_path: Path, ledger: dict, res: dict, grid: 
             put(page, put_readme_block(page.read_text(encoding="utf-8"), readme_block(rel, srel)))
         except ValueError as e:
             sys.exit(f"footprint-ai: {e}")
-    return files, changed, stale
+    return files, changed
+
+
+def check_files(repo: Path, ledger_path: Path, ledger: dict, coef: dict, coef_hash: str, readme: bool = True) -> tuple[list[str], list[str]]:
+    """Whether the numbers in the committed files agree: (what is wrong, what is only worth knowing).
+    The numbers, never the wording: a new way of writing the summary or badge doesn't make a repository out of date."""
+    est = ledger.get("estimate")
+    if not ledger_path.exists() or not isinstance(est, dict):
+        return [f"{ledger_path.name}: missing, or without an estimate"], []
+    wrong, notes = [], []
+    records = ledger_records(ledger)
+    tokens = {k: sum(r[k] for r in records) for k in TOKEN_KINDS}
+    total = sum(tokens.values())
+    try:
+        if est["tokens"] != tokens or est["tokens_total"] != total:
+            wrong.append(f"{ledger_path.name}: its counts add up to {total:,} tokens, its estimate is for {est['tokens_total']:,}")
+        elif est["coefficients_sha256_12"] != coef_hash:
+            notes.append(f"estimated with other coefficients ({est['coefficients_sha256_12']}, here {coef_hash}): energy, CO2 and water not checked")
+        else:
+            res = estimate(records, coef, est["grid"]["g_per_kwh"])
+            off = [f"{s} {k}" for s in SCENARIOS for k, v in res[s].items() if abs(est[s][k] - v) > 0.001 * abs(v)]  # kept with 4 digits
+            if off:
+                wrong.append(f"{ledger_path.name}: its estimate doesn't follow from its counts ({', '.join(off)})")
+    except (KeyError, TypeError) as e:
+        wrong.append(f"{ledger_path.name}: its estimate is incomplete ({e})")
+    for name in ("badge.svg", "SUMMARY.md"):
+        path = ledger_path.parent / name
+        m = TOKENS_MARK.search(path.read_text(encoding="utf-8")) if path.exists() else None
+        if not m:
+            wrong.append(f"{name}: missing, or without its token count")
+        elif int(m.group(1)) != total:
+            wrong.append(f"{name}: made for {int(m.group(1)):,} tokens, the ledger has {total:,}")
+    page = find_readme(repo)
+    if page and readme and ledger.get("readme") is not False:
+        try:
+            if not find_readme_block(page.read_text(encoding="utf-8")):
+                wrong.append(f"{page.name}: without the footprint-ai block")
+        except ValueError as e:
+            wrong.append(str(e))
+    return wrong, notes
 
 
 # ---------- a repository's own options ----------
@@ -885,6 +929,20 @@ def main(argv: list[str] | None = None) -> int:
         ledger = load_ledger(ledger_path, a.detail)
         detail = ledger_detail(ledger)
         mid = machine_id(a.machine)
+        if a.check:
+            if not a.update:
+                sys.exit("--check goes with --update.")
+            wrong, notes = check_files(repo, ledger_path, ledger, *load_coefficients(a.coefficients), not a.no_readme)
+            if any(count_into_ledger(ledger, replies, a.machine)):
+                wrong.append("this machine has replies the ledger doesn't count yet")
+            for text in notes if not a.quiet else []:
+                print(f"footprint-ai: {text}")
+            if wrong:
+                print("footprint-ai: out of date (run footprint-ai --update locally and commit):\n  " + "\n  ".join(wrong), file=sys.stderr)
+                return 1
+            if not a.quiet:
+                print("footprint-ai: the ledger, badge, summary and README agree.")
+            return 0
         if a.update:
             merged = count_into_ledger(ledger, replies, a.machine)
         records = ledger_records(ledger, a.since, until)
@@ -912,15 +970,7 @@ def main(argv: list[str] | None = None) -> int:
 
     written = []
     if a.update:
-        written, _, stale = write_outputs(repo, ledger_path, ledger, res, grid, coef, coef_hash, not a.no_readme, a.check)
-        if a.check:
-            if stale:
-                print("footprint-ai: out of date (run footprint-ai --update locally and commit): "
-                      + ", ".join(str(p) for p in stale), file=sys.stderr)
-                return 1
-            if not a.quiet:
-                print("footprint-ai: the ledger, badge and README agree.")
-            return 0
+        written, _ = write_outputs(repo, ledger_path, ledger, res, grid, coef, coef_hash, not a.no_readme)
         if a.stage:
             import subprocess
             inside = [str(p) for p in written if repo in p.resolve().parents]  # a ledger kept elsewhere isn't committed
