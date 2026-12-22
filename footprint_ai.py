@@ -970,10 +970,18 @@ def main(argv: list[str] | None = None) -> int:
 
     written = []
     if a.update:
-        written, _ = write_outputs(repo, ledger_path, ledger, res, grid, coef, coef_hash, not a.no_readme)
+        page = find_readme(repo)
+        # the README gets its block once; from then on it is the user's alone, and so are edits not staged yet
+        page_state = git_out(repo, "status", "--porcelain", "--", str(page)) if a.stage and page else None
+        page_clean = page_state is not None and (not page_state or page_state[1] == " ")
+        written, changed = write_outputs(repo, ledger_path, ledger, res, grid, coef, coef_hash, not a.no_readme)
         if a.stage:
             import subprocess
-            inside = [str(p) for p in written if repo in p.resolve().parents]  # a ledger kept elsewhere isn't committed
+            inside = [str(p) for p in written if repo in p.resolve().parents  # a ledger kept elsewhere isn't committed
+                      and (p != page or (p in changed and page_clean))]
+            if page in changed and not page_clean:
+                print(f"footprint-ai: its block was added to {page.name}, which has edits of yours not staged: commit it when you like",
+                      file=sys.stderr)
             if inside:
                 subprocess.run(["git", "-C", str(repo), "add", "--", *inside], check=False)
 

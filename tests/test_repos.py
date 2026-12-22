@@ -106,6 +106,34 @@ class Repos(Base):
             self.assertEqual(self.ledger_tokens(a), 112)
             self.assertTrue(fr.overview(m())["tracked"][0]["hook"])
 
+    def test_the_hook_leaves_edits_of_the_readme_out_of_the_commit(self):
+        grid = self.root / "cache" / "footprint-ai" / "carbon-intensity-electricity.csv"
+        grid.parent.mkdir(parents=True)
+        grid.write_text("entity,code,year,co2_intensity\nUnited States,USA,2025,384\n")
+        a, b = self.repo("a"), self.repo("b")
+        for r in (a, b):
+            self.git(r, "add", "README.md")
+            self.git(r, "commit", "-q", "-m", "start")
+            self.say(r, "m" + r.name, 100)
+            self.run_main(r, "--install-hook")
+        files = lambda r: self.git(r, "show", "--name-only", "--format=").split()
+
+        self.git(a, "commit", "-q", "--allow-empty", "-m", "first")  # nothing of the user's in it: the block goes in
+        self.assertIn("README.md", files(a))
+        readme = a / "README.md"
+        readme.write_text(readme.read_text() + "half an idea\n")
+        self.say(a, "m2", 5, "2026-01-06T10:00:00Z")
+        self.git(a, "commit", "-q", "--allow-empty", "-m", "second")
+        self.assertEqual(files(a), [".footprint-ai/SUMMARY.md", ".footprint-ai/badge.svg", ".footprint-ai/ledger.json"])
+        self.assertEqual(self.git(a, "status", "--porcelain", "README.md"), " M README.md\n")
+
+        readme = b / "README.md"  # edits from before the block's first time
+        readme.write_text(readme.read_text() + "half an idea\n")
+        self.git(b, "commit", "-q", "--allow-empty", "-m", "first")
+        self.assertNotIn("README.md", files(b))
+        self.assertIn(tf.MARK_START, readme.read_text())
+        self.assertIn("half an idea", readme.read_text())
+
     def test_a_repositorys_options_are_the_same_for_every_way_of_running(self):
         a, old = self.repo("a"), self.root / "old" / "place"
         self.say(old, "m0", 1000, "2025-12-01T10:00:00Z")
