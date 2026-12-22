@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -187,9 +188,26 @@ def add_up(results: list[dict], m: Method) -> dict:
     return out
 
 
+HOOK_SAYS = {"missing": ("Hook broken", "Its commit hook runs a copy of footprint-ai that is no longer there"),
+             "old": ("Old hook", "Its commit hook runs an older version of footprint-ai"),
+             "other": ("Other hook", "Its commit hook runs another copy of footprint-ai, not older than this one")}
+
+
+def hook_state(copy_path: str | None) -> str | None:
+    """What to say about the copy a hook runs: None (this one, or it can't be told), or a key of HOOK_SAYS."""
+    if not copy_path or Path(copy_path).resolve() == Path(core.__file__).resolve():
+        return None
+    try:
+        text = Path(copy_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "missing"
+    m = re.search(r'^__version__ = "(\d+)\.(\d+)\.(\d+)"', text, re.M)
+    return "other" if m and tuple(map(int, m.groups())) >= tuple(map(int, core.__version__.split("."))) else "old"
+
+
 def tracked_row(repo: Path, m: Method) -> tuple[dict, dict | None]:
     row = {"path": str(repo), "name": repo.name, "tracked": True, "repository": True, "res": nothing(m), "models": {},
-           "pending": 0, "counted": None, "machines": 0, "manual": 0, "hook": False, "hook_copy": None, "uncommitted": False, "error": None}
+           "pending": 0, "counted": None, "machines": 0, "manual": 0, "hook": False, "hook_copy": None, "hook_state": None, "uncommitted": False, "error": None}
     if not (repo / ".git").exists():
         row["error"] = "Not found: moved, deleted or on a disk that isn't connected"
         return row, None
@@ -203,6 +221,7 @@ def tracked_row(repo: Path, m: Method) -> tuple[dict, dict | None]:
                counted=(ledger.get("estimate") or {}).get("date"), machines=len(ledger.get("machines") or {}),
                manual=len(ledger.get("manual") or []), hook=bool(core.hook_text(repo)), hook_copy=core.hook_copy(repo),
                uncommitted=bool((core.git_out(repo, "status", "--porcelain", "--", core.LEDGER_DIR) or "").strip()))
+    row["hook_state"] = hook_state(row["hook_copy"])
     return row, c
 
 
@@ -317,6 +336,7 @@ def print_overview(o: dict) -> None:
     for r in o["tracked"]:
         notes = [r["error"]] if r["error"] else [n for n in (
             f"{r['pending']:,} replies to add" if r["pending"] else "", "" if r["hook"] else "no hook",
+            HOOK_SAYS[r["hook_state"]][0].lower() if r["hook_state"] else "",
             "not committed" if r["uncommitted"] else "") if n]
         print(line(r["name"], r["res"], "; ".join(notes)))
     if not o["tracked"]:

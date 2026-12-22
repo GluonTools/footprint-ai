@@ -398,6 +398,11 @@ class Window(Adw.ApplicationWindow):
         if r["error"]:
             row.add_suffix(chip("Problem", "warn"))
         else:
+            if r["hook_state"]:
+                text, meaning = repos.HOOK_SAYS[r["hook_state"]]
+                c = chip(f"⚠ {text}", "warn")
+                c.set_tooltip_text(f"{meaning}:\n{home_path(r['hook_copy'])}\nOpen the repository to change it")
+                row.add_suffix(c)
             if r["pending"]:
                 row.add_suffix(chip(f"{r['pending']:,} new", "new"))
             if r["uncommitted"]:
@@ -458,8 +463,10 @@ class Window(Adw.ApplicationWindow):
                 b.connect("clicked", lambda *_: self.change(lambda: self.install_hook(path)))
                 hook.add_suffix(b)
             here = str(Path(core.__file__).resolve())
-            if r["hook_copy"] and r["hook_copy"] != here:
-                hook.set_subtitle(f"Runs another copy of footprint-ai: {home_path(r['hook_copy'])}")
+            if r["hook_state"]:
+                text, meaning = repos.HOOK_SAYS[r["hook_state"]]
+                hook.set_subtitle(f"{meaning}: {home_path(r['hook_copy'])}")
+                hook.add_suffix(chip(f"⚠ {text}", "warn"))
                 b = Gtk.Button(label="Use this one", valign=Gtk.Align.CENTER, tooltip_text=home_path(here))
                 b.connect("clicked", lambda *_: self.change(
                     lambda: core.point_hook_here(Path(path)) or f"{Path(path).name}'s hook now runs this copy"))

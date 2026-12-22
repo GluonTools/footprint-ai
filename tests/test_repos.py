@@ -239,6 +239,24 @@ class Hooks(Base):
         with self.assertRaises(SystemExit):
             tf.point_hook_here(a)
 
+    def test_the_list_says_when_a_hook_runs_another_copy(self):
+        a = self.repo("a")
+        fr.track(a)
+        other = self.root / "other" / "footprint_ai.py"
+        other.parent.mkdir()
+        hook = a / ".git" / "hooks" / "pre-commit"
+        state = lambda: fr.overview(self.m())["tracked"][0]["hook_state"]
+        self.assertIsNone(state())  # no hook
+        hook.write_text(tf.HOOK.format(cmd=f"python3 {other}", extra="", branch=""))
+        self.assertEqual(state(), "missing")
+        for text, said in (('__version__ = "0.0.9"', "old"), ("no version", "old"), (f'__version__ = "{tf.__version__}"', "other"),
+                           ('__version__ = "99.10.0"', "other")):
+            other.write_text(text + "\n")
+            self.assertEqual(state(), said)
+        self.assertIn("other hook", self.run_main("--overview", "--grid", 300)[1])
+        tf.point_hook_here(a)
+        self.assertIsNone(state())
+
     def test_installed_by_this_copy(self):
         a = self.repo("a")
         self.run_main(a, "--install-hook")
