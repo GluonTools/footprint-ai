@@ -19,7 +19,7 @@
    "source": "typical consumption ≈ 18 kWh per 100 km"},
   {"of": "water_l", "per": 60, "label": "showers of about 8 minutes",
    "source": "≈ 7.5 L/min"},
-  {"of": "water_l", "per": 50, "label": "washing-machine loads (water)",
+  {"of": "water_l", "per": 50, "label": "washing-machine loads",
    "source": "EU energy labels: ≈ 40–60 L per cycle"},
   {"of": "water_l", "per": 150, "label": "full bathtubs",
    "source": "a typical bath ≈ 150 L"}

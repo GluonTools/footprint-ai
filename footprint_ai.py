@@ -442,9 +442,12 @@ def summary_md(res: dict, grid: dict, est: dict, ledger: dict, extra: list[dict]
     eq = load_equivalents()
     if eq:
         lines += ["## What that compares to", "",
-                  "| Same as | low | central | high |", "|---|---|---|---|"]
+                  "| | Same as | low | central | high |", "|---|---|---|---|---|"]
+        shown = None
         for e in eq:
-            lines.append(f"| {e['label']} ({EQUIVALENT_OF[e['of']]}) | "
+            kind = EQUIVALENT_OF[e["of"]] if e["of"] != shown else ""
+            shown = e["of"]
+            lines.append(f"| {kind} | {e['label']} | "
                          + " | ".join((f"**{how_many(res[k][e['of']] / e['per'])}**" if k == "central"
                                        else how_many(res[k][e['of']] / e['per'])) for k in SCENARIOS) + " |")
         lines += ["", "Rounded, typical European values, to give a sense of scale: each one's source is in "

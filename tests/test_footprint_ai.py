@@ -153,7 +153,7 @@ class Ledger(Sessions):
         self.assertIn("| Energy |", summary)
         self.assertIn("## What that compares to", summary)
         self.assertIn("Paris–London", summary)
-        self.assertIn("washing-machine loads at 40 °C (Energy)", summary)
+        self.assertIn("| Energy | kettles of 1 L boiled |", summary)
         self.assertIn(tf.MARK_END + "\n\nSome words.", readme)
         # again: nothing changes (the date kept while the numbers are the same)
         before = {p: p.read_text() for p in (repo / "README.md", repo / ".footprint-ai" / "ledger.json")}
