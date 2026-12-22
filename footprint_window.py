@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 try:
@@ -27,6 +28,7 @@ except (ImportError, ValueError) as e:
 
 import footprint_ai as core
 import footprint_repos as repos
+import footprint_updates as updates
 
 APP_ID = "io.github.gluontools.FootprintAI"
 # One colour per kind of number, everywhere: (background, text on light, text on dark)
@@ -164,6 +166,10 @@ class Window(Adw.ApplicationWindow):
         self.on_open.connect("change-state", self.on_update_on_open)
         self.add_action(self.on_open)
 
+        self.allow_check = Gio.SimpleAction.new_stateful("check-updates", None, GLib.Variant.new_boolean(updates.load()["allowed"]))
+        self.allow_check.connect("change-state", self.on_allow_check)
+        self.add_action(self.allow_check)
+
         header = Adw.HeaderBar()
         self.update_btn = Gtk.Button(label="Update all", action_name="win.update", css_classes=["suggested-action"],
                                      tooltip_text="Write the ledger, badge and summary of each tracked repository (nothing is committed)")
@@ -174,6 +180,7 @@ class Window(Adw.ApplicationWindow):
         first.append("Look for Repositories in a Folder…", "win.look-in")
         second.append("Update When Opened", "win.update-on-open")
         second.append("Refresh", "win.refresh")
+        second.append("Check for New Versions", "win.check-updates")
         second.append("About footprint-ai", "app.about")
         menu.append_section(None, first)
         menu.append_section(None, second)
@@ -185,10 +192,53 @@ class Window(Adw.ApplicationWindow):
         view = Adw.ToolbarView(content=self.body)
         view.add_top_bar(header)
         view.add_top_bar(self.banner)
+        view.add_top_bar(self.build_version_bar())
         self.nav.add(Adw.NavigationPage(title="AI footprint", tag="home", child=view))
 
     def on_dark(self, style, *_) -> None:
         (self.add_css_class if style.get_dark() else self.remove_css_class)("dark")
+
+    # ---------- newer versions ----------
+
+    def build_version_bar(self) -> Gtk.Widget:
+        self.version_bar = Gtk.Box(spacing=12, visible=False, margin_start=14, margin_end=8, margin_top=6, margin_bottom=6)
+        self.version_label = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["heading"])
+        see = Gtk.Button(label="See and Download", valign=Gtk.Align.CENTER, tooltip_text=updates.DOWNLOAD_PAGE)
+        see.connect("clicked", lambda *_: Gtk.UriLauncher(uri=updates.DOWNLOAD_PAGE).launch(self, None, None))
+        close = Gtk.Button(icon_name="window-close-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                           tooltip_text="Not this version")
+        close.connect("clicked", lambda *_: self.show_version(updates.change(dismissed=updates.load()["latest"])))
+        for part in (self.version_label, see, close):
+            self.version_bar.append(part)
+        self.show_version(updates.load())
+        return self.version_bar
+
+    def show_version(self, data: dict) -> None:
+        found = updates.newer(data)
+        self.version_label.set_text(f"footprint-ai {found} is available (you have {core.__version__})" if found else "")
+        self.version_bar.set_visible(bool(found))
+
+    def check_version(self) -> bool:
+        """Asks for the latest version, at most once a day, whatever else the window is doing."""
+        if updates.is_due(updates.load(), time.time()):
+            def run():
+                try:
+                    data = updates.check()
+                except Exception:  # offline, usually: asked again later
+                    return
+                GLib.idle_add(lambda: self.show_version(data) and False)
+            threading.Thread(target=run, daemon=True).start()
+        return True  # again in an hour, for a window that stays open for days
+
+    def on_allow_check(self, action, value) -> None:
+        try:
+            data = updates.change(allowed=value.get_boolean())
+        except OSError as e:
+            self.say(str(e))
+            return
+        action.set_state(value)
+        self.show_version(data)
+        self.check_version()
 
     # ---------- work, off the window's thread ----------
 
@@ -407,6 +457,13 @@ class Window(Adw.ApplicationWindow):
                 b = Gtk.Button(label="Install", valign=Gtk.Align.CENTER)
                 b.connect("clicked", lambda *_: self.change(lambda: self.install_hook(path)))
                 hook.add_suffix(b)
+            here = str(Path(core.__file__).resolve())
+            if r["hook_copy"] and r["hook_copy"] != here:
+                hook.set_subtitle(f"Runs another copy of footprint-ai: {home_path(r['hook_copy'])}")
+                b = Gtk.Button(label="Use this one", valign=Gtk.Align.CENTER, tooltip_text=home_path(here))
+                b.connect("clicked", lambda *_: self.change(
+                    lambda: core.point_hook_here(Path(path)) or f"{Path(path).name}'s hook now runs this copy"))
+                hook.add_suffix(b)
             state.add(hook)
             counted = plural(r["machines"], "machine", "machines") if r["machines"] else "sessions"
             if r["manual"]:
@@ -511,10 +568,12 @@ class App(Adw.Application):
         if self.window is None:
             self.window = Window(self.method, application=self)
             self.window.open_list()
+            self.window.check_version()
+            GLib.timeout_add_seconds(3600, self.window.check_version)
         self.window.present()
 
     def on_about(self, *_):
-        Adw.AboutDialog(application_name="footprint-ai", version=core.__version__, developer_name="The footprint-ai contributors",
+        Adw.AboutDialog(application_name="footprint-ai", application_icon=APP_ID, version=core.__version__, developer_name="The footprint-ai contributors",
                         license_type=Gtk.License.GPL_3_0, website=core.REPO_URL,
                         comments="Tokens an AI coding assistant used on your repositories, and an estimate of the energy, "
                                  "CO₂ and water behind them.").present(self.window)

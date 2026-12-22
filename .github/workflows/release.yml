@@ -1,0 +1,108 @@
+# Builds the Linux package (packaging/build_deb.py) and runs the tests on it.
+#
+#   Push to main, or a pull request
+#     -> only builds and tests.
+#   Push a version tag      git tag v0.3.0 && git push origin v0.3.0
+#     -> builds and tests, then publishes on the GitHub Releases page.
+#     A tag with a suffix (v0.3.0-rc1) makes a pre-release, for testing.
+#     The tag must match the version in pyproject.toml.
+#   Run by hand             Actions -> Release builds -> Run workflow
+#     -> only builds and tests; download from the run's page (no Release).
+name: Release builds
+
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]     # not v1, the tag the check is used by
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (.deb)
+    runs-on: ubuntu-24.04       # the oldest supported
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Tag matches the app's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "${tag%%-*}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"
+            exit 1
+          fi
+
+      - name: Build
+        run: python3 packaging/build_deb.py
+
+      - name: Install it, as a user would
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/*.deb xvfb xauth dbus-daemon
+
+      - name: What was installed runs
+        run: python3 packaging/build_deb.py --check-installed
+
+      - name: Tests, the window too
+        run: FOOTPRINT_GUI_TESTS=1 dbus-run-session xvfb-run -a python3 -m unittest discover -s tests
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: footprint-ai-linux
+          path: dist/*.deb
+          if-no-files-found: error
+
+  installs:
+    name: Opens on ${{ matrix.image }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:13"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: footprint-ai-linux
+          path: dist
+      - name: Install on a bare system and open it
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/*.deb xvfb xauth dbus-daemon
+          python3 packaging/build_deb.py --check-installed
+
+  release:
+    name: Publish the Release
+    needs: [linux, installs]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write         # for the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          path: downloads
+          merge-multiple: true
+      - name: Checksums
+        run: cd downloads && sha256sum *.deb > SHA256SUMS
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a  # v3
+        with:
+          subject-path: downloads/*.deb
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3  # v3
+        with:
+          name: footprint-ai ${{ github.ref_name }}
+          body_path: packaging/RELEASE_NOTES.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: downloads/*

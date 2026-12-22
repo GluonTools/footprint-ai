@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import footprint_ai as tf  # noqa: E402
 import footprint_repos as fr  # noqa: E402
+import footprint_updates as fu  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -23,7 +24,7 @@ class Base(unittest.TestCase):
         self.claude = self.root / "claude"
         (self.claude / "projects").mkdir(parents=True)
         env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "conf"), "XDG_CACHE_HOME": str(self.root / "cache"),
-                                           "CLAUDE_CONFIG_DIR": str(self.claude), "GIT_CONFIG_GLOBAL": os.devnull})
+                                           "CLAUDE_CONFIG_DIR": str(self.claude), "GIT_CONFIG_GLOBAL": os.devnull, "FOOTPRINT_NO_UPDATE_CHECK": "1"})
         env.start()
         self.addCleanup(env.stop)
 
@@ -218,6 +219,70 @@ class Repos(Base):
         self.assertNotIn("secret", out)
 
 
+class Hooks(Base):
+    def test_a_hook_of_another_copy_can_run_this_one(self):
+        a = self.repo("a")
+        hook = a / ".git" / "hooks" / "pre-commit"
+        here = str(Path(tf.__file__).resolve())
+        for old in ("/usr/bin/python3 /old/footprint_ai.py", "/usr/bin/python3 '/old place/footprint_ai.py'"):
+            before = "#!/bin/sh\nblack .\n" + tf.HOOK.format(cmd=old, extra=" --also '/x y'", branch="").split("\n", 1)[1]
+            hook.write_text(before)
+            hook.chmod(0o755)
+            self.assertEqual(tf.hook_copy(a), old.split(" ", 1)[1].strip("'"))
+            tf.point_hook_here(a)
+            self.assertEqual(tf.hook_copy(a), here)
+            self.assertEqual(hook.read_text(), before.replace(old, tf.shlex_join([sys.executable, here])))
+            self.assertTrue(hook.stat().st_mode & 0o100)
+        self.assertIn(here, self.git(a, "config", "merge.footprint-ai.driver"))
+        hook.write_text("#!/bin/sh\nfootprint-ai --update --stage .\n")
+        self.assertIsNone(tf.hook_copy(a))
+        with self.assertRaises(SystemExit):
+            tf.point_hook_here(a)
+
+    def test_installed_by_this_copy(self):
+        a = self.repo("a")
+        self.run_main(a, "--install-hook")
+        self.assertEqual(tf.hook_copy(a), str(Path(tf.__file__).resolve()))
+
+
+class Updates(Base):
+    def test_versions(self):
+        self.assertIsNone(fu.parts("v1"))  # the check's tag
+        self.assertEqual(fu.parts("v0.10.2"), (0, 10, 2))
+        data = {**fu.load(), "latest": "0.10.0"}
+        self.assertEqual(fu.newer(data, "0.9.9"), "0.10.0")
+        self.assertIsNone(fu.newer(data, "0.10.0"))
+        self.assertIsNone(fu.newer({**data, "dismissed": "0.10.0"}, "0.9.9"))
+        self.assertIsNone(fu.newer({**data, "allowed": False}, "0.9.9"))
+
+    def test_asked_once_a_day_and_kept(self):
+        with mock.patch.dict(os.environ):
+            del os.environ[fu.OFF]
+            self.assertTrue(fu.is_due(fu.load(), 1e9))
+            with mock.patch.object(fu, "fetch", return_value=b'{"tag_name": "v9.0.0"}'):
+                data = fu.check()
+            self.assertEqual(data, fu.load())
+            self.assertEqual(data["latest"], "9.0.0")
+            self.assertFalse(fu.is_due(data, data["checked_at"] + 60))
+            self.assertTrue(fu.is_due(data, data["checked_at"] + fu.EVERY))
+            self.assertTrue(fu.is_due(data, data["checked_at"] - 60))
+            self.assertFalse(fu.is_due({**data, "allowed": False, "checked_at": None}, 1e9))
+        self.assertFalse(fu.is_due({**data, "checked_at": None}, 1e9))  # the environment variable
+        fu.state_path().write_text("broken")
+        self.assertTrue(fu.load()["allowed"])
+
+    def test_no_release_yet_and_wrong_answers(self):
+        gone = fu.urllib.error.HTTPError(fu.LATEST, 404, "Not Found", None, None)
+        with mock.patch.object(fu, "fetch", side_effect=gone):
+            self.assertIsNone(fu.check()["latest"])
+        with mock.patch.object(fu, "fetch", return_value=b'{"tag_name": "v1"}'), self.assertRaises(ValueError):
+            fu.check()
+
+    def test_the_version_is_written_twice_the_same(self):
+        text = (Path(tf.__file__).parent / "pyproject.toml").read_text()
+        self.assertIn(f'version = "{tf.__version__}"', text)
+
+
 @unittest.skipUnless(os.environ.get("FOOTPRINT_GUI_TESTS") == "1", "opens windows: FOOTPRINT_GUI_TESTS=1 (see the README)")
 class TheWindow(Base):
     def test_open_track_update_stop(self):
@@ -227,6 +292,7 @@ class TheWindow(Base):
         self.say(a, "m1", 100)
         self.say(b, "m2", 10)
         fr.track(a)
+        fu.change(latest="99.0.0")
         app = fw.App(self.m)
         problems = []
 
@@ -234,6 +300,9 @@ class TheWindow(Base):
             w = app.window
             yield
             self.assertEqual(self.ledger_tokens(a), 100)  # updated when opened
+            self.assertTrue(w.version_bar.get_visible())
+            w.lookup_action("check-updates").change_state(GLib.Variant.new_boolean(False))
+            self.assertFalse(w.version_bar.get_visible() or fu.load()["allowed"])
             self.assertFalse((b / ".footprint-ai").exists())
             w.change(lambda: str(fr.track(b)))
             yield

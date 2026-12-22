@@ -657,6 +657,26 @@ def hook_text(repo: Path) -> str:
     return text if re.search(r"footprint.ai", text) and "--update" in text else ""
 
 
+# the python and script a hook line starts with (as shlex_join writes them)
+HOOK_COPY = re.compile(r"^((?:'[^'\n]*'|[^\s'#]+) (?:'([^'\n]*footprint_ai\.py)'|([^\s'#]*footprint_ai\.py)))(?= --update )", re.M)
+
+
+def hook_copy(repo: Path) -> str | None:
+    """The footprint_ai.py the repository's hook runs; None without a hook, or when it can't be told."""
+    m = HOOK_COPY.search(hook_text(repo))
+    return (m.group(2) or m.group(3)) if m else None
+
+
+def point_hook_here(repo: Path) -> None:
+    """The repository's hook (only its command: its options and anything else in it stay) and merge driver run this copy."""
+    hook, text = hook_path(repo), hook_text(repo)
+    if not hook or not HOOK_COPY.search(text):
+        sys.exit(f"{repo.name}: its hook doesn't name a footprint_ai.py: change it by hand.")
+    cmd = shlex_join([sys.executable, str(Path(__file__).resolve())])
+    write_whole(hook, HOOK_COPY.sub(lambda m: cmd, text))
+    install_merge_driver(repo, cmd)
+
+
 def repo_options(repo: Path) -> dict:
     """{ also: [...], machine, detail, country, ledger, readme }: only what was set. A hook installed before
     these were kept in the git config still says them on its command line."""

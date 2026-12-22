@@ -189,7 +189,7 @@ def add_up(results: list[dict], m: Method) -> dict:
 
 def tracked_row(repo: Path, m: Method) -> tuple[dict, dict | None]:
     row = {"path": str(repo), "name": repo.name, "tracked": True, "repository": True, "res": nothing(m), "models": {},
-           "pending": 0, "counted": None, "machines": 0, "manual": 0, "hook": False, "uncommitted": False, "error": None}
+           "pending": 0, "counted": None, "machines": 0, "manual": 0, "hook": False, "hook_copy": None, "uncommitted": False, "error": None}
     if not (repo / ".git").exists():
         row["error"] = "Not found: moved, deleted or on a disk that isn't connected"
         return row, None
@@ -201,7 +201,7 @@ def tracked_row(repo: Path, m: Method) -> tuple[dict, dict | None]:
     ledger = c["ledger"]
     row.update(res=c["res"], models=by_model(c["records"]), pending=c["pending"], grid=c["grid"],
                counted=(ledger.get("estimate") or {}).get("date"), machines=len(ledger.get("machines") or {}),
-               manual=len(ledger.get("manual") or []), hook=bool(core.hook_text(repo)),
+               manual=len(ledger.get("manual") or []), hook=bool(core.hook_text(repo)), hook_copy=core.hook_copy(repo),
                uncommitted=bool((core.git_out(repo, "status", "--porcelain", "--", core.LEDGER_DIR) or "").strip()))
     return row, c
 

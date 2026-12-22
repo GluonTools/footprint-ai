@@ -48,6 +48,18 @@ Central case, roughly
 
 (A month of daily work on one app; your numbers will differ.)
 
+## Install
+
+On Ubuntu 24.04 or newer, Debian 13 or newer, and systems based on them: download `footprint-ai_…_all.deb` from the
+[latest release](https://github.com/GluonTools/footprint-ai/releases/latest) and open it with your software installer, or:
+
+```sh
+sudo apt install ./footprint-ai_*_all.deb
+```
+
+It adds [the app](#the-app) to the app menu and the `footprint-ai` command. To update, install the newer file the same way.
+Anywhere else, run it from a clone:
+
 ## Run it
 
 You need Python 3.9 or later, and to have used Claude Code on the repository you measure. Nothing else.
@@ -109,7 +121,7 @@ python3 footprint_ai.py ~/code/myrepo --json > footprint.json  # for a script or
 | `--look-in FOLDER` | also show the repositories inside this folder |
 | `--claude-dir` | Claude Code's folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`) |
 
-The only network access is the Our World in Data CSV (about 170 kB), cached
+The only network access of the command and the hooks is the Our World in Data CSV (about 170 kB), cached
 for 30 days in `~/.cache/footprint-ai/`. Nothing about you or your code is sent.
 
 ## Keep it in your repository
@@ -184,12 +196,19 @@ The same list in a window: the total, each repository's numbers and state, **Upd
 The total and each repository are also shown as everyday things (kettles, showers, km by car), in one colour per kind of number:
 purple for tokens, brown for CO₂e, amber for energy, blue for water. Hover over one for its exact meaning and source.
 
+With [the package](#install) it is in the app menu. From a clone:
+
 ```sh
 sudo apt install python3-gi gir1.2-adw-1     # Ubuntu 24.04 or Debian 13, or newer
 python3 footprint_window.py
 ```
 
 Opening it updates the tracked repositories; turn that off with **Update When Opened** in the menu.
+A repository whose commit hook runs another copy of footprint-ai (a clone, before you installed the package) says so on its page, with a button to use this one.
+
+Once a day, the app asks GitHub for the number of the latest version, and says when there is a newer one. It sends nothing about you
+and installs nothing. Turn it off with **Check for New Versions** in the menu.
+
 `footprint-ai-app` is the same window when installed with pip (`pip install ".[app]"`, which builds PyGObject).
 
 ### In CI (tests, releases, pushes)
@@ -230,7 +249,7 @@ The same check anywhere else: `python3 footprint_ai.py --from-ledger --update --
 - **What it writes in your repository:** by default, per machine, a hashed name, token totals per model, a reply count, the time of the last reply counted and a hash chain. With `--detail sessions`: session ids (random), model names, token counts and days. It never writes prompts, code, file paths or your user name. Look at `.footprint-ai/ledger.json` before you commit it the first time.
   - What it still says: how much, and (summary) when each machine last counted, or (per session) on which days you worked.
   - If even that is too much for a public repository, keep the ledger out of it (`--ledger ~/somewhere/ledger.json`, `--no-readme`).
-- **Network:** one download, the public Our World in Data CSV. Nothing about you, your code or your numbers is sent anywhere; the badge is a file in your repository.
+- **Network:** one download, the public Our World in Data CSV; and the app (never the command or the hooks) asks GitHub once a day for the latest version, unless turned off. Nothing about you, your code or your numbers is sent anywhere; the badge is a file in your repository.
 - **The hooks run this script with your user's rights.** Install it from a copy you trust. The GitHub Action's `v1` tag moves with releases; pin a commit (`@<sha>`) if you don't want its code to change without you. The action needs no secrets and only `contents: read`. Its one input is passed through an environment variable, not pasted into the shell.
 - **One standard-library Python file** does the counting: easy to read before running, no dependencies to trust. The list is a second one (`footprint_repos.py`), and only the window needs GTK.
 
@@ -362,7 +381,11 @@ don't change the estimate or its hash. Each says what it is compared with
 ```sh
 python3 -m unittest discover -s tests
 FOOTPRINT_GUI_TESTS=1 dbus-run-session xvfb-run -a python3 -m unittest discover -s tests   # the window too, off screen
+python3 packaging/build_deb.py --check   # build the .deb in dist/, and open what is in it, off screen
 ```
+
+To release: change the version in `pyproject.toml` and `footprint_ai.py`, and the notes in `packaging/RELEASE_NOTES.md`, then push a
+tag such as `v0.3.0`. The `v1` tag is another thing, the check's: move it only when the check changes.
 
 ## Licence
 
