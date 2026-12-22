@@ -187,6 +187,22 @@ def load_coefficients(path: str | None) -> tuple[dict, str]:
     return json.loads(text), hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
+EQUIVALENT_OF = {"kg_co2": "CO₂e", "kwh": "Energy", "water_l": "Water"}
+
+
+def load_equivalents(path: str | None = None) -> list[dict]:
+    """The everyday comparisons (equivalents.json, beside this script or where pip put it); none if missing or broken."""
+    p = Path(path).expanduser() if path else next(
+        (c for c in (HERE / "equivalents.json", Path(sys.prefix) / "share" / "footprint-ai" / "equivalents.json")
+         if c.exists()), None)
+    try:
+        items = json.loads(p.read_text(encoding="utf-8"))["equivalents"] if p else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [e for e in items if isinstance(e, dict) and e.get("of") in EQUIVALENT_OF
+            and isinstance(e.get("per"), (int, float)) and e["per"] > 0 and isinstance(e.get("label"), str)]
+
+
 def model_scale(coef: dict, model: str) -> float:
     for pattern, factor in (coef.get("model_scale") or {}).items():
         if pattern != "note" and isinstance(factor, (int, float)) and fnmatch.fnmatch(model, pattern):
@@ -422,6 +438,20 @@ def summary_md(res: dict, grid: dict, est: dict, ledger: dict, extra: list[dict]
         "The token counts are exact; the energy per token is an assumption (no provider publishes it), "
         "so read the range, not the central figure alone.",
         "",
+    ]
+    eq = load_equivalents()
+    if eq:
+        lines += ["## What that compares to", "",
+                  "| Same as | low | central | high |", "|---|---|---|---|"]
+        for e in eq:
+            lines.append(f"| {e['label']} ({EQUIVALENT_OF[e['of']]}) | "
+                         + " | ".join((f"**{how_many(res[k][e['of']] / e['per'])}**" if k == "central"
+                                       else how_many(res[k][e['of']] / e['per'])) for k in SCENARIOS) + " |")
+        lines += ["", "Rounded, typical European values, to give a sense of scale: each one's source is in "
+                  f"[equivalents.json]({REPO_URL}/blob/main/equivalents.json).", ""]
+    lines += [
+        "## How it was counted",
+        "",
         f"- Counted on {len(machines)} machine(s)" if machines else f"- Counted from {len(ledger.get('sessions') or {})} session(s)",
     ]
     if manual:
@@ -546,6 +576,11 @@ def fmt_n(x: float) -> str:
     return f"{x:,.0f}" if abs(x) >= 100 else f"{x:,.1f}" if abs(x) >= 1 else f"{x:.2g}"
 
 
+def how_many(x: float) -> str:
+    """How many of an everyday thing: below one, also as "1 in N" (0.21 (1 in 5))."""
+    return f"{fmt_n(x)} (1 in {round(1 / x):,})" if 0 < x < 0.95 else fmt_n(x)
+
+
 def report(res: dict, grid: dict, coef: dict, coef_hash: str, replies: list[dict], extra: list[dict], by: str | None) -> str:
     t = res["tokens"]
     times = sorted(r["time"] for r in replies if r["time"])
@@ -568,18 +603,10 @@ def report(res: dict, grid: dict, coef: dict, coef_hash: str, replies: list[dict
     for g in extra:
         kg = [res[s]["kwh"] * g["g_per_kwh"] / 1000 for s in SCENARIOS]
         lines.append(f"  {'CO2 kg':12}" + "".join(f"{fmt_n(v):>12}" for v in kg) + f"   if on {g['where']}'s grid ({g['g_per_kwh']:.0f} g, {g['year']})")
-    eq = coef.get("equivalents") or {}
-    c = res["central"]
+    eq = load_equivalents()
     if eq:
         lines += ["", "Central case, roughly"]
-        if "car_km_kg_co2" in eq:
-            lines.append(f"  {fmt_n(c['kg_co2'] / eq['car_km_kg_co2']['value'])} {eq['car_km_kg_co2']['label']}")
-        if "kettle_kwh" in eq:
-            lines.append(f"  {fmt_n(c['kwh'] / eq['kettle_kwh']['value'])} {eq['kettle_kwh']['label']}")
-        if "phone_kwh" in eq:
-            lines.append(f"  {fmt_n(c['kwh'] / eq['phone_kwh']['value'])} {eq['phone_kwh']['label']}")
-        if "shower_l" in eq:
-            lines.append(f"  {fmt_n(c['water_l'] / eq['shower_l']['value'])} {eq['shower_l']['label']}")
+        lines += [f"  {how_many(res['central'][e['of']] / e['per'])} {e['label']}" for e in eq]
     if by:
         lines += ["", f"By {by}", f"  {by:20}{'tokens':>16}{'kWh (central)':>16}{'kg CO2':>10}"]
         for key, rs in group(replies, by).items():

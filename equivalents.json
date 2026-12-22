@@ -1,0 +1,27 @@
+{
+ "notes": "Everyday comparisons for the estimate: how many of each thing the same CO2e, energy or water amounts to. 'of' is what it is compared with (kg_co2, kwh or water_l), 'per' how much of it one unit takes. Rounded, typical European values: they give a sense of scale, not a measurement. Editing this file does not change the estimate or its coefficients hash.",
+ "equivalents": [
+  {"of": "kg_co2", "per": 0.17, "label": "km in an average petrol car",
+   "source": "UK DESNZ/DEFRA GHG conversion factors 2024: average petrol car ≈ 0.17 kg CO2e/km"},
+  {"of": "kg_co2", "per": 0.003, "label": "km by high-speed train in France (TGV)",
+   "source": "ADEME Base Empreinte: TGV ≈ 3 g CO2e per passenger-km"},
+  {"of": "kg_co2", "per": 50, "label": "one-way flights Paris–London, one passenger (≈350 km)",
+   "source": "DEFRA 2024 short-haul economy with radiative forcing ≈ 0.15 kg CO2e per passenger-km"},
+  {"of": "kg_co2", "per": 900, "label": "one-way flights Paris–New York, one passenger (≈5,800 km)",
+   "source": "DEFRA 2024 long-haul economy with radiative forcing ≈ 0.15 kg CO2e per passenger-km"},
+  {"of": "kwh", "per": 0.1, "label": "kettles of 1 L boiled",
+   "source": "heating 1 L of water from 15 °C to 100 °C takes ≈ 0.1 kWh"},
+  {"of": "kwh", "per": 0.015, "label": "smartphone charges",
+   "source": "a ≈ 12 Wh battery charged with charger losses"},
+  {"of": "kwh", "per": 0.7, "label": "washing-machine loads at 40 °C",
+   "source": "EU energy labels: ≈ 0.5–1 kWh per cycle"},
+  {"of": "kwh", "per": 0.18, "label": "km in an electric car",
+   "source": "typical consumption ≈ 18 kWh per 100 km"},
+  {"of": "water_l", "per": 60, "label": "showers of about 8 minutes",
+   "source": "≈ 7.5 L/min"},
+  {"of": "water_l", "per": 50, "label": "washing-machine loads (water)",
+   "source": "EU energy labels: ≈ 40–60 L per cycle"},
+  {"of": "water_l", "per": 150, "label": "full bathtubs",
+   "source": "a typical bath ≈ 150 L"}
+ ]
+}

@@ -78,6 +78,16 @@ class Sessions(unittest.TestCase):
         self.assertLess(wh["low"], 0.24)   # Google 2025, median Gemini text prompt
         self.assertGreater(wh["high"], 0.3)  # Epoch AI 2025, a typical GPT-4o query
 
+    def test_equivalents(self):
+        eq = tf.load_equivalents()
+        self.assertTrue({e["of"] for e in eq} == {"kg_co2", "kwh", "water_l"})
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / "eq.json"
+            bad.write_text('{"equivalents": [{"of": "kwh", "per": 0, "label": "x"}, {"of": "kwh", "per": 2, "label": "ok"}]}')
+            self.assertEqual([e["label"] for e in tf.load_equivalents(str(bad))], ["ok"])
+            bad.write_text("not json")
+            self.assertEqual(tf.load_equivalents(str(bad)), [])
+
     def test_grid_lookup(self):
         table = [{"entity": "France", "code": "FRA", "year": 2023, "g_per_kwh": 56.0},
                  {"entity": "France", "code": "FRA", "year": 2024, "g_per_kwh": 44.0},
@@ -141,6 +151,9 @@ class Ledger(Sessions):
         summary = (repo / ".footprint-ai" / "SUMMARY.md").read_text()
         self.assertIn("about **1.3 k tokens**", summary)
         self.assertIn("| Energy |", summary)
+        self.assertIn("## What that compares to", summary)
+        self.assertIn("Paris–London", summary)
+        self.assertIn("washing-machine loads at 40 °C (Energy)", summary)
         self.assertIn(tf.MARK_END + "\n\nSome words.", readme)
         # again: nothing changes (the date kept while the numbers are the same)
         before = {p: p.read_text() for p in (repo / "README.md", repo / ".footprint-ai" / "ledger.json")}

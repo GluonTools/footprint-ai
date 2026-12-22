@@ -16,4 +16,4 @@ footprint-ai = "footprint_ai:main"
 
 [tool.setuptools]
 py-modules = ["footprint_ai"]
-data-files = { "share/footprint-ai" = ["coefficients.json"] }
+data-files = { "share/footprint-ai" = ["coefficients.json", "equivalents.json"] }

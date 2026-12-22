@@ -17,11 +17,5 @@
   },
   "model_scale": {
     "note": "Optional factors by model name (shell-style patterns, first match wins), e.g. {\"*haiku*\": 0.3}. Empty by default: there is no public per-model data, so every model gets the same coefficients."
-  },
-  "equivalents": {
-    "car_km_kg_co2": { "value": 0.15, "label": "km in an average petrol car" },
-    "kettle_kwh":    { "value": 0.1,  "label": "kettles of 1 L boiled" },
-    "phone_kwh":     { "value": 0.015, "label": "smartphone charges" },
-    "shower_l":      { "value": 60,   "label": "showers (about 8 minutes)" }
   }
 }

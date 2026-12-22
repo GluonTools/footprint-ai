@@ -30,8 +30,12 @@ Estimate (grid: United States 2025, 384 g CO2/kWh)
   CO2 kg               2.4        12.5        74.1   if on World's grid (458 g, 2025)
 
 Central case, roughly
-  69.7 km in an average petrol car
-  272 kettles of 1 L boiled
+  62.0 km in an average petrol car
+  3,513 km by high-speed train in France (TGV)
+  0.21 (1 in 5) one-way flights Paris–London, one passenger (≈350 km)
+  274 kettles of 1 L boiled
+  39.2 washing-machine loads at 40 °C
+  1.1 showers of about 8 minutes
   ...
 ```
 
@@ -229,6 +233,16 @@ then shows a different hash. `model_scale` gives different models different
 weights (e.g. `{"*haiku*": 0.3}`); it is empty by default, as there is no
 public per-model data.
 
+## Everyday comparisons
+
+The report and `SUMMARY.md` translate the numbers into things people know: km by
+car or train, flights, kettles boiled, phone charges, washing-machine loads,
+showers, baths. They are in `equivalents.json`, each with its value and source
+(rounded, typical European figures: a sense of scale, not a measurement). Add or
+change them freely: they are kept apart from `coefficients.json`, so they don't
+change the estimate or its hash. Each says what it is compared with (`kg_co2`,
+`kwh` or `water_l`) and how much one unit takes (`per`).
+
 ## Limits
 
 - Only Claude Code's local session files: not claude.ai, the API used directly, or other assistants.
@@ -240,6 +254,7 @@ public per-model data.
 - Google, *Measuring the environmental impact of delivering AI at Google scale* (2025): median Gemini Apps text prompt 0.24 Wh, 0.03 g CO₂e, 0.26 mL water.
 - Epoch AI, *How much energy does ChatGPT use?* (2025): ≈0.3 Wh per typical GPT-4o query.
 - Our World in Data, *Carbon intensity of electricity generation* (data from Ember and the Energy Institute): https://ourworldindata.org/grapher/carbon-intensity-electricity
+- Comparisons: UK DESNZ/DEFRA *Greenhouse gas reporting: conversion factors* (2024), ADEME *Base Empreinte*, EU energy labels (sources per line in `equivalents.json`).
 - P. Li, J. Yang, M. A. Islam, S. Ren, *Making AI Less "Thirsty": Uncovering and Addressing the Secret Water Footprint of AI Models* (2023).
 
 ## Tests
