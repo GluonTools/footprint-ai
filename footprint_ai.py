@@ -213,6 +213,182 @@ def group(replies: list[dict], by: str) -> dict[str, list[dict]]:
     return dict(sorted(groups.items()))
 
 
+# ---------- the ledger: what was counted, kept in the repository ----------
+#
+# .footprint-ai/ledger.json holds, per session and model, the replies and
+# tokens counted, with the session's first and last day. No prompts, no code,
+# no paths, no user name, no times of day. Sessions deleted from this machine
+# stay in it; sessions found again are merged (each count only grows).
+# "manual" holds usage added by hand (another assistant, claude.ai…).
+
+LEDGER_SCHEMA = 1
+LEDGER_DIR = ".footprint-ai"
+MARK_START = "<!-- footprint-ai:start -->"
+MARK_END = "<!-- footprint-ai:end -->"
+REPO_URL = "https://github.com/GluonTools/footprint-ai"
+
+
+def empty_ledger() -> dict:
+    return {"schema": LEDGER_SCHEMA, "tool": "footprint-ai", "sessions": {}, "manual": [],
+            "about": "Token counts of AI-assisted work on this repository (no prompts, code or paths). "
+                     "Written by footprint-ai: " + REPO_URL + ". Add usage by hand under \"manual\": "
+                     "{\"label\": \"…\", \"date\": \"YYYY-MM-DD\", \"model\": \"…\", \"input\": 0, \"cache_write\": 0, "
+                     "\"cache_read\": 0, \"output\": 0}."}
+
+
+def load_ledger(path: Path) -> dict:
+    if not path.exists():
+        return empty_ledger()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema", 0) > LEDGER_SCHEMA:
+        sys.exit(f"{path} was written by a newer footprint-ai (schema {data.get('schema')}): update this tool.")
+    base = empty_ledger()
+    base.update({k: v for k, v in data.items() if k in ("sessions", "manual", "estimate", "about", "extra")})
+    return base
+
+
+def sessions_of(replies: list[dict]) -> dict:
+    """Replies added up per session and model: { session: { first, last, models: { model: counts } } }."""
+    out: dict = {}
+    for r in replies:
+        s = out.setdefault(r["session"], {"first": "", "last": "", "models": {}})
+        day = (r["time"] or "")[:10]
+        if day:
+            s["first"] = min(s["first"] or day, day)
+            s["last"] = max(s["last"], day)
+        m = s["models"].setdefault(r["model"], {"replies": 0, **{k: 0 for k in TOKEN_KINDS}})
+        m["replies"] += 1
+        for k in TOKEN_KINDS:
+            m[k] += r[k]
+    return out
+
+
+def merge_sessions(ledger: dict, found: dict) -> tuple[int, int]:
+    """Found sessions merged into the ledger (each count the larger of the two). (new, grown)."""
+    new = grown = 0
+    have = ledger.setdefault("sessions", {})
+    for sid, s in found.items():
+        old = have.get(sid)
+        if old is None:
+            have[sid] = s
+            new += 1
+            continue
+        before = json.dumps(old, sort_keys=True)
+        firsts = [x for x in (old.get("first"), s["first"]) if x]
+        old["first"] = min(firsts) if firsts else ""
+        old["last"] = max(old.get("last") or "", s["last"])
+        for model, counts in s["models"].items():
+            o = old.setdefault("models", {}).setdefault(model, {"replies": 0, **{k: 0 for k in TOKEN_KINDS}})
+            for k, v in counts.items():
+                o[k] = max(o.get(k, 0), v)
+        if json.dumps(old, sort_keys=True) != before:
+            grown += 1
+    ledger["sessions"] = dict(sorted(have.items(), key=lambda kv: (kv[1].get("first") or "", kv[0])))
+    return new, grown
+
+
+def ledger_records(ledger: dict, since: str | None = None, until: str | None = None) -> list[dict]:
+    """The ledger as records estimate() takes (one per session and model, dated by the session's first day;
+    one per manual entry)."""
+    out = []
+    for sid, s in (ledger.get("sessions") or {}).items():
+        for model, c in (s.get("models") or {}).items():
+            out.append({"id": f"{sid}/{model}", "session": sid, "project": "ledger", "model": model,
+                        "time": s.get("first") or "", "replies": int(c.get("replies", 0)),
+                        **{k: int(c.get(k, 0) or 0) for k in TOKEN_KINDS}})
+    for i, m in enumerate(ledger.get("manual") or []):
+        if isinstance(m, dict):
+            out.append({"id": f"manual/{i}", "session": m.get("label") or f"manual {i + 1}", "project": "ledger",
+                        "model": m.get("model") or "?", "time": str(m.get("date") or ""), "replies": 0,
+                        **{k: int(m.get(k, 0) or 0) for k in TOKEN_KINDS}})
+    return [r for r in out if (not since or not r["time"] or r["time"] >= since[:10]) and (not until or not r["time"] or r["time"] <= until[:10])]
+
+
+def short(n: float) -> str:
+    """2,642,484,741 -> 2.6 B; 27.2 -> 27."""
+    for size, unit in ((1e9, " B"), (1e6, " M"), (1e3, " k")):
+        if abs(n) >= size:
+            return f"{n / size:.1f}".rstrip("0").rstrip(".") + unit
+    if abs(n) >= 10:
+        return f"{n:.0f}"
+    return f"{n:.2g}" if n else "0"  # small amounts keep two significant digits (0.0042, 1.3)
+
+
+def badge_svg(label: str, value: str) -> str:
+    """A flat badge drawn here (no badge service sees the numbers)."""
+    esc = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    w = lambda t: int(len(t) * 6.6 + 12)
+    lw, vw = w(label), w(value)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{lw + vw}" height="20" role="img" aria-label="{esc(label)}: {esc(value)}">'
+            f'<title>{esc(label)}: {esc(value)}</title>'
+            f'<linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>'
+            f'<clipPath id="r"><rect width="{lw + vw}" height="20" rx="3" fill="#fff"/></clipPath>'
+            f'<g clip-path="url(#r)"><rect width="{lw}" height="20" fill="#555"/><rect x="{lw}" width="{vw}" height="20" fill="#2e7d32"/>'
+            f'<rect width="{lw + vw}" height="20" fill="url(#s)"/></g>'
+            f'<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">'
+            f'<text x="{lw / 2}" y="14">{esc(label)}</text><text x="{lw + vw / 2}" y="14">{esc(value)}</text></g></svg>\n')
+
+
+def summary_line(res: dict, grid: dict, when: str) -> str:
+    lo, c, hi = res["low"], res["central"], res["high"]
+    return (f"Built with about {short(res['tokens_total'])} tokens of AI assistance: roughly "
+            f"{short(c['kwh'])} kWh ({short(lo['kwh'])}–{short(hi['kwh'])}), "
+            f"{short(c['kg_co2'])} kg CO₂e ({short(lo['kg_co2'])}–{short(hi['kg_co2'])}, {grid['where']} grid) and "
+            f"{short(c['water_l'])} L of water ({short(lo['water_l'])}–{short(hi['water_l'])}). "
+            f"Estimated with [footprint-ai]({REPO_URL}), {when}.")
+
+
+def readme_block(badge_rel: str, line: str) -> str:
+    return f"{MARK_START}\n![AI footprint]({badge_rel})\n\n{line}\n{MARK_END}"
+
+
+def put_readme_block(text: str, block: str) -> str:
+    """The block between the markers replaced; none yet: put under the first # heading (or at the top)."""
+    if MARK_START in text or MARK_END in text:
+        i, j = text.find(MARK_START), text.find(MARK_END)
+        if i < 0 or j < i:
+            raise ValueError(f"the README has a broken footprint-ai block ({MARK_START} … {MARK_END}): fix or remove it")
+        return text[:i] + block + text[j + len(MARK_END):]
+    lines = text.split("\n")
+    at = next((k + 1 for k, l in enumerate(lines) if l.startswith("# ")), 0)
+    after = [""] if at < len(lines) and lines[at] != "" else []
+    return "\n".join(lines[:at] + ([""] if at else []) + [block] + after + lines[at:])
+
+
+def find_readme(repo: Path) -> Path | None:
+    for name in ("README.md", "Readme.md", "readme.md", "README.markdown"):
+        if (repo / name).exists():
+            return repo / name
+    return None
+
+
+HOOK = """#!/bin/sh
+# footprint-ai: the AI footprint of this repository updated at each commit
+# (its ledger, its badge, the README's block), from this machine's sessions.
+{cmd} --update --stage --quiet "$(git rev-parse --show-toplevel)" || echo "footprint-ai: not updated (see above)" >&2
+exit 0
+"""
+
+
+def install_hook(repo: Path) -> str:
+    git = repo / ".git"
+    if not git.is_dir():
+        sys.exit(f"{repo} is not a git repository (no .git folder).")
+    hook = git / "hooks" / "pre-commit"
+    if hook.exists():
+        sys.exit(f"{hook} exists already: add this line to it yourself:\n  "
+                 f"{shlex_join([sys.executable, str(Path(__file__).resolve())])} --update --stage --quiet \"$(git rev-parse --show-toplevel)\"")
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(HOOK.format(cmd=shlex_join([sys.executable, str(Path(__file__).resolve())])), encoding="utf-8")
+    hook.chmod(0o755)
+    return str(hook)
+
+
+def shlex_join(parts: list[str]) -> str:
+    import shlex
+    return " ".join(shlex.quote(p) for p in parts)
+
+
 # ---------- output ----------
 
 def fmt_n(x: float) -> str:
@@ -272,7 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--claude-dir", help="Claude Code's folder (default: $CLAUDE_CONFIG_DIR or ~/.claude)")
     ap.add_argument("--since", help="only replies from this date (YYYY-MM-DD)")
     ap.add_argument("--until", help="only replies up to this date (YYYY-MM-DD)")
-    ap.add_argument("--country", default="USA", help="grid for the CO2 estimate: ISO code or OWID name (default: USA)")
+    ap.add_argument("--country", help="grid for the CO2 estimate: ISO code or OWID name (default: USA; "
+                                      "with --from-ledger: the grid the ledger was last estimated with)")
     ap.add_argument("--compare", default="", help="other grids to compare, comma separated (e.g. FRA,DEU,World)")
     ap.add_argument("--year", type=int, help="grid data year (default: the latest)")
     ap.add_argument("--grid", type=float, help="grid carbon intensity in g CO2/kWh (skips the download)")
@@ -280,37 +457,134 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--coefficients", help="your own coefficients file (default: coefficients.json beside this script)")
     ap.add_argument("--by", choices=["month", "day", "session", "model", "project"], help="a breakdown")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    g = ap.add_argument_group("keeping it in the repository")
+    g.add_argument("--update", action="store_true",
+                   help="merge this machine's sessions into the repository's ledger (.footprint-ai/ledger.json), "
+                        "then write its badge and the README's block")
+    g.add_argument("--from-ledger", action="store_true",
+                   help="use only the ledger, no sessions (e.g. in CI); with --update: rewrite the badge and README from it")
+    g.add_argument("--ledger", help="the ledger file (default: <repo>/.footprint-ai/ledger.json)")
+    g.add_argument("--no-readme", action="store_true", help="with --update: leave the README alone (the badge is still written)")
+    g.add_argument("--stage", action="store_true", help="with --update: git add what was written (for a pre-commit hook)")
+    g.add_argument("--install-hook", action="store_true", help="add a git pre-commit hook running --update to the repository")
+    g.add_argument("--check", action="store_true",
+                   help="with --update: write nothing, exit 1 if the ledger, badge or README are out of date (for CI)")
+    g.add_argument("--quiet", action="store_true", help="print nothing unless something goes wrong")
     ap.add_argument("--version", action="version", version=f"footprint-ai {__version__}")
     a = ap.parse_args(argv)
 
-    root = claude_dir(a.claude_dir)
-    dirs = project_dirs(root, a.repos, a.all, a.subdirs)
+    repo = Path((a.repos or ["."])[0]).expanduser().resolve()
+    if a.install_hook:
+        print(f"Installed {install_hook(repo)}: each commit now updates the footprint (ledger, badge, README).")
+        return 0
+    if (a.update or a.from_ledger) and (a.all or len(a.repos) > 1):
+        sys.exit("--update and --from-ledger work on one repository at a time.")
     until = f"{a.until}T23:59:59.999Z" if a.until and len(a.until) == 10 else a.until
-    replies = read_usage(dirs, a.since, until)
-    if not replies:
-        sys.exit("No token usage found in those sessions.")
+    ledger_path = Path(a.ledger).expanduser() if a.ledger else repo / LEDGER_DIR / "ledger.json"
+    uses_ledger = a.update or a.from_ledger
+
+    replies: list[dict] = []
+    dirs: list[Path] = []
+    if not a.from_ledger:
+        try:
+            dirs = project_dirs(claude_dir(a.claude_dir), a.repos, a.all, a.subdirs)
+            replies = read_usage(dirs, None if uses_ledger else a.since, None if uses_ledger else until)
+        except SystemExit as e:
+            if not a.update:
+                raise
+            if not a.quiet:
+                print(f"footprint-ai: no sessions read here ({e}); using the ledger as it is.", file=sys.stderr)
+    ledger = None
+    merged = (0, 0)
+    if uses_ledger:
+        ledger = load_ledger(ledger_path)
+        if replies:
+            merged = merge_sessions(ledger, sessions_of(replies))
+        records = ledger_records(ledger, a.since, until)
+    else:
+        records = replies
+    if not records:
+        sys.exit("No token usage found" + (f" (and nothing in {ledger_path})" if uses_ledger else " in those sessions."))
     coef, coef_hash = load_coefficients(a.coefficients)
 
     table = None
+    kept = ((ledger or {}).get("estimate") or {}).get("grid")
     if a.grid is not None:
         grid = {"where": "given", "year": a.year or 0, "g_per_kwh": a.grid, "source": "--grid"}
+    elif a.from_ledger and kept and not a.country and not a.year:
+        grid = kept  # the same grid as when it was written: a check in CI doesn't move with new yearly data
     else:
         table = owid_table(a.offline)
-        grid = grid_intensity(table, a.country, a.year)
+        grid = grid_intensity(table, a.country or "USA", a.year)
     extra = []
     for w in [x for x in a.compare.split(",") if x.strip()]:
         table = table or owid_table(a.offline)
         extra.append(grid_intensity(table, w, a.year))
 
-    res = estimate(replies, coef, grid["g_per_kwh"])
+    res = estimate(records, coef, grid["g_per_kwh"])
+    if uses_ledger:
+        # replies: the ledger's own count (records are per session and model)
+        res["replies"] = sum(r.get("replies", 1) for r in records)
+
+    written = []
+    if a.update:
+        est = {"method_version": coef.get("method_version"), "coefficients_sha256_12": coef_hash, "grid": grid,
+               "tokens": res["tokens"], "tokens_total": res["tokens_total"],
+               **{s: {k: float(f"{v:.4g}") for k, v in res[s].items()} for s in SCENARIOS}}
+        old = (ledger.get("estimate") or {})
+        same = {k: v for k, v in old.items() if k != "date"} == est
+        est["date"] = old.get("date") if same and old.get("date") else time.strftime("%Y-%m-%d", time.gmtime())
+        ledger["estimate"] = est
+        stale = []
+
+        def put(path: Path, text: str) -> None:
+            """Writes `path` if its text differs (--check: notes it instead)."""
+            if path.exists() and path.read_text(encoding="utf-8") == text:
+                written.append(path)
+                return
+            if a.check:
+                stale.append(path)
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            written.append(path)
+
+        put(ledger_path, json.dumps(ledger, indent=1, ensure_ascii=False) + "\n")
+        badge = ledger_path.parent / "badge.svg"
+        put(badge, badge_svg("AI footprint", f"~{short(res['central']['kg_co2'])} kg CO₂e · {short(res['tokens_total'])} tokens"))
+        readme = find_readme(repo)
+        if readme and not a.no_readme:
+            try:
+                rel = os.path.relpath(badge, readme.parent).replace(os.sep, "/")
+                put(readme, put_readme_block(readme.read_text(encoding="utf-8"), readme_block(rel, summary_line(res, grid, est["date"]))))
+            except ValueError as e:
+                sys.exit(f"footprint-ai: {e}")
+        if a.check:
+            if stale:
+                print("footprint-ai: out of date (run footprint-ai --update locally and commit): "
+                      + ", ".join(str(p) for p in stale), file=sys.stderr)
+                return 1
+            if not a.quiet:
+                print("footprint-ai: the ledger, badge and README agree.")
+            return 0
+        if a.stage:
+            import subprocess
+            subprocess.run(["git", "-C", str(repo), "add", "--", *[str(p) for p in written]], check=False)
+
+    if a.quiet:
+        return 0
     if a.json:
         out = {"version": __version__, "method_version": coef.get("method_version"), "coefficients_sha256_12": coef_hash,
-               "projects": [d.name for d in dirs], "grid": grid, "compare": extra, **res}
+               "source": "ledger" if uses_ledger else "sessions", "projects": len(dirs), "grid": grid, "compare": extra, **res}
         if a.by:
-            out["by_" + a.by] = {k: estimate(rs, coef, grid["g_per_kwh"]) for k, rs in group(replies, a.by).items()}
+            out["by_" + a.by] = {k: estimate(rs, coef, grid["g_per_kwh"]) for k, rs in group(records, a.by).items()}
         print(json.dumps(out, indent=2))
     else:
-        print(report(res, grid, coef, coef_hash, replies, extra, a.by))
+        print(report(res, grid, coef, coef_hash, records, extra, a.by))
+        if a.update:
+            print(f"\nLedger: {ledger_path} ({len(ledger['sessions'])} sessions; {merged[0]} new, {merged[1]} grown"
+                  + (f"; {len(ledger['manual'])} added by hand" if ledger.get('manual') else "") + ")")
+            print("Written: " + ", ".join(str(p) for p in written[1:]))
     return 0
 
 

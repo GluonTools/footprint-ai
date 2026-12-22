@@ -103,5 +103,103 @@ class Sessions(unittest.TestCase):
         self.assertIn("cache reads", text.getvalue())
 
 
+class Ledger(Sessions):
+    """The ledger kept in the repository: merged, kept when sessions go, read alone in CI; the badge and README block."""
+
+    def cli(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tf.main([*args, "--claude-dir", str(self.root), "--grid", "300"])
+        return out.getvalue()
+
+    def make_repo(self, readme="# My project\n\nSome words.\n"):
+        repo = Path(self.tmp.name) / "work" / "repo"
+        repo.mkdir(parents=True)
+        (repo / ".git").mkdir()
+        (repo / "README.md").write_text(readme)
+        # its sessions: the fixture's, under this repo's name
+        src = self.root / "projects" / tf.encode_project(self.repo)
+        src.rename(self.root / "projects" / tf.encode_project(repo))
+        return repo
+
+    def test_update_writes_ledger_badge_and_readme_without_paths_or_words(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update")
+        ledger = json.loads((repo / ".footprint-ai" / "ledger.json").read_text())
+        self.assertEqual(sorted(ledger["sessions"]), ["agent-a", "s1"])
+        self.assertEqual(ledger["sessions"]["s1"]["models"]["claude-x"]["output"], 55)
+        self.assertEqual(ledger["sessions"]["s1"]["first"], "2026-01-05")
+        text = (repo / ".footprint-ai" / "ledger.json").read_text()
+        self.assertNotIn(self.tmp.name, text)  # no path
+        self.assertNotIn("secret", text)  # no words of the conversation
+        self.assertNotIn("T10:00", text)  # no time of day
+        self.assertIn("<svg", (repo / ".footprint-ai" / "badge.svg").read_text())
+        readme = (repo / "README.md").read_text()
+        self.assertTrue(readme.startswith("# My project\n\n" + tf.MARK_START + "\n![AI footprint](.footprint-ai/badge.svg)"))
+        self.assertIn(tf.MARK_END + "\n\nSome words.", readme)
+        # again: nothing changes (the date kept while the numbers are the same)
+        before = {p: p.read_text() for p in (repo / "README.md", repo / ".footprint-ai" / "ledger.json")}
+        self.cli(str(repo), "--update")
+        self.assertEqual(before, {p: p.read_text() for p in before})
+
+    def test_sessions_deleted_here_stay_in_the_ledger_and_grown_ones_grow(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update")
+        proj = self.root / "projects" / tf.encode_project(repo)
+        (proj / "s1" / "subagents" / "agent-a.jsonl").unlink()
+        with open(proj / "s1.jsonl", "a") as fh:
+            fh.write(reply("m9", output_tokens=1000) + "\n")
+        out = self.cli(str(repo), "--update")
+        ledger = json.loads((repo / ".footprint-ai" / "ledger.json").read_text())
+        self.assertIn("agent-a", ledger["sessions"])
+        self.assertEqual(ledger["sessions"]["s1"]["models"]["claude-x"]["output"], 1055)
+        self.assertIn("0 new, 1 grown", out)
+
+    def test_from_ledger_alone_as_in_ci_with_usage_added_by_hand(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update")
+        lp = repo / ".footprint-ai" / "ledger.json"
+        ledger = json.loads(lp.read_text())
+        ledger["manual"].append({"label": "chats on claude.ai", "date": "2026-03-01", "model": "claude-y", "output": 1000})
+        lp.write_text(json.dumps(ledger))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):  # no sessions at all (another machine)
+            tf.main([str(repo), "--from-ledger", "--update", "--claude-dir", str(self.root / "nowhere"), "--grid", "300", "--json"])
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["source"], "ledger")
+        self.assertEqual(data["tokens"]["output"], 62 + 1000)
+        self.assertIn("2.3 k tokens", (repo / "README.md").read_text())  # 1,272 counted + 1,000 by hand
+
+    def test_check_for_ci_writes_nothing_and_fails_when_out_of_date(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update")
+        quiet = lambda *x: contextlib.redirect_stderr(io.StringIO())
+        args = [str(repo), "--from-ledger", "--update", "--check", "--quiet", "--claude-dir", str(self.root / "nowhere")]
+        self.assertEqual(tf.main(args), 0)  # the grid kept in the ledger: no download, the same numbers
+        readme = repo / "README.md"
+        readme.write_text(readme.read_text().replace("tokens of AI", "tokens of hand-edited AI"))
+        with quiet():
+            self.assertEqual(tf.main(args), 1)
+        self.assertIn("hand-edited", readme.read_text())  # nothing written
+
+    def test_readme_block_replaced_in_place_and_broken_one_refused(self):
+        text = "# T\n\nintro\n\n" + tf.MARK_START + "\nold\n" + tf.MARK_END + "\n\nrest\n"
+        self.assertEqual(tf.put_readme_block(text, tf.MARK_START + "\nnew\n" + tf.MARK_END),
+                         "# T\n\nintro\n\n" + tf.MARK_START + "\nnew\n" + tf.MARK_END + "\n\nrest\n")
+        self.assertTrue(tf.put_readme_block("no heading\n", "B").startswith("B\n"))
+        with self.assertRaises(ValueError):
+            tf.put_readme_block("x " + tf.MARK_END + " y " + tf.MARK_START, "B")
+
+    def test_hook_installed_once(self):
+        repo = self.make_repo()
+        with contextlib.redirect_stdout(io.StringIO()):
+            tf.main([str(repo), "--install-hook"])
+        hook = repo / ".git" / "hooks" / "pre-commit"
+        self.assertIn("--update --stage --quiet", hook.read_text())
+        self.assertTrue(hook.stat().st_mode & 0o100)
+        with self.assertRaises(SystemExit):
+            tf.main([str(repo), "--install-hook"])
+
+
 if __name__ == "__main__":
     unittest.main()

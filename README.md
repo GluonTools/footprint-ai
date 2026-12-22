@@ -84,10 +84,86 @@ python3 footprint_ai.py ~/code/myrepo --json > footprint.json  # for a script or
 | `--offline` | never download (uses the cached grid data, or `--grid`) |
 | `--coefficients my.json` | your own assumptions (copy `coefficients.json`) |
 | `--json` | machine-readable output |
+| `--update` | keep the counts in the repository (ledger, badge, README block): see below |
+| `--from-ledger` | use only the ledger, no sessions (another machine, CI) |
+| `--check` | with `--update`: write nothing, exit 1 if out of date (CI) |
+| `--ledger PATH`, `--no-readme`, `--stage`, `--quiet` | where the ledger goes; leave the README alone; `git add` what was written; say nothing |
+| `--install-hook` | add a git pre-commit hook that runs `--update --stage` |
 | `--claude-dir` | Claude Code's folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`) |
 
 The only network access is the Our World in Data CSV (about 170 kB), cached
 for 30 days in `~/.cache/footprint-ai/`. Nothing about you or your code is sent.
+
+## Keep it in your repository
+
+```sh
+python3 footprint_ai.py --update /path/to/your/repo
+```
+
+This writes three things in the repository, to commit with it:
+
+- **`.footprint-ai/ledger.json`**: the token counts per session and model, with each session's first and last day.
+  - Sessions deleted from your machine stay in it, and sessions found again are merged (counts only grow). So the history survives, and is shared by everyone who works on the repository.
+  - Usage it can't see (claude.ai chats, another assistant, the API) can be added by hand under `"manual"`: `{"label": "design chats", "date": "2026-03-01", "model": "…", "input": 0, "cache_write": 0, "cache_read": 0, "output": 120000}`.
+  - The last estimate is kept in it too, with the grid, the method version and the coefficients' hash.
+- **`.footprint-ai/badge.svg`**: a badge (![badge](docs/badge-example.svg)) drawn by the tool, not by a badge service.
+- **A block in your README**, between `<!-- footprint-ai:start -->` and `<!-- footprint-ai:end -->`: the badge and one line ("Built with about 2.6 B tokens of AI assistance: roughly 27 kWh (5.2–162), 10 kg CO₂e …").
+  - The first time, it goes under the README's first `#` heading. Move it where you like; later updates replace only what is between the markers.
+  - `--no-readme` leaves the README alone.
+
+Run it again whenever you like; when nothing changed, nothing is rewritten.
+
+### After every commit or session
+
+Your sessions are only on your machine, so the counting has to happen there.
+
+- **A git hook**: `python3 footprint_ai.py --install-hook /path/to/your/repo` adds a `pre-commit` hook. Each commit then updates the ledger, badge and README and adds them to the commit.
+  - It never blocks a commit: if something goes wrong, it says so and the commit goes on.
+  - An existing hook is never replaced (it tells you the line to add).
+- **Or a Claude Code hook**, updating after each session. In the repository's `.claude/settings.json`:
+
+  ```json
+  {
+    "hooks": {
+      "SessionEnd": [
+        { "hooks": [ { "type": "command", "command": "python3 /path/to/footprint-ai/footprint_ai.py --update --quiet \"$CLAUDE_PROJECT_DIR\"" } ] }
+      ]
+    }
+  }
+  ```
+
+### In CI (tests, releases, pushes)
+
+A CI machine has none of your sessions. It can't count, but it can **check** that what is committed agrees with the ledger, without writing anything:
+
+```yaml
+# .github/workflows/footprint.yml
+name: AI footprint
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  footprint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: GluonTools/footprint-ai@<a commit sha or tag>
+```
+
+The same check anywhere else: `python3 footprint_ai.py --from-ledger --update --check .` (exit 1 when out of date).
+
+- `--from-ledger` uses the grid the ledger was estimated with, so a new year of grid data doesn't fail the check.
+- `--from-ledger --update` without `--check` rewrites the badge and README from the ledger (e.g. with new coefficients). A CI job doing that and committing would need write access to the repository: prefer doing it locally.
+
+## Security and privacy
+
+- **What it reads:** only the `usage` numbers of each reply in `~/.claude/projects/<this repo>/`. The conversations' words are never read into the results, and a test checks they never come out.
+- **What it writes in your repository:** session ids (random), model names, token counts and days, with no times of day. It never writes prompts, code, file paths or your user name. Look at `.footprint-ai/ledger.json` before you commit it the first time.
+  - What it still says: when you worked (by day) and how much.
+  - If even that is too much for a public repository, keep the ledger out of it (`--ledger ~/somewhere/ledger.json`, `--no-readme`).
+- **Network:** one download, the public Our World in Data CSV. Nothing about you, your code or your numbers is sent anywhere; the badge is a file in your repository.
+- **The hooks run this script with your user's rights.** Install it from a copy you trust, and pin the GitHub Action to a commit (`@<sha>`), not a branch. The action needs no secrets and only `contents: read`. Its one input is passed through an environment variable, not pasted into the shell.
+- **One standard-library Python file:** easy to read before running, no dependencies to trust.
 
 ## Method
 
@@ -142,7 +218,7 @@ public per-model data.
 ## Limits
 
 - Only Claude Code's local session files: not claude.ai, the API used directly, or other assistants.
-- Sessions you deleted, or that were never on this machine, are not counted.
+- Sessions deleted before they reached a ledger, or never on a machine that runs it, are not counted. With the ledger, each person's sessions are added as they run it.
 - The energy per token is the weak link; the token counts are exact.
 
 ## Sources
