@@ -66,7 +66,8 @@ class Sessions(unittest.TestCase):
         self.assertEqual(res["tokens_total"], 2000)
         self.assertAlmostEqual(res["central"]["kwh"], 1000 * 0.002 * 1.5 / 1000)  # the small model weighs 0
         self.assertAlmostEqual(res["central"]["kg_co2"], res["central"]["kwh"] * 0.5)
-        self.assertAlmostEqual(res["central"]["water_l"], res["central"]["kwh"] * 3)
+        # cooling water on the servers' energy (kWh / PUE), the power plants' on the data centre's
+        self.assertAlmostEqual(res["central"]["water_l"], res["central"]["kwh"] / 1.5 * 1 + res["central"]["kwh"] * 2)
         self.assertLess(res["low"]["kwh"], res["central"]["kwh"])
         self.assertLess(res["central"]["kwh"], res["high"]["kwh"])
 

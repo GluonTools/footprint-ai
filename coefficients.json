@@ -1,19 +1,23 @@
 {
-  "method_version": 1,
-  "notes": "Assumptions, not measurements. No provider publishes energy per token for its models; these ranges are anchored so that a short chat (about 1,000 input tokens, 500 output tokens) costs 0.1-1.8 Wh, with about 0.55 Wh in the central case, which brackets the published per-prompt figures (Google 2025: 0.24 Wh for a median Gemini text prompt; Epoch AI 2025: about 0.3 Wh for a typical GPT-4o query). Output tokens are generated one by one and cost the most; fresh input is processed in parallel and is much cheaper per token; cached input avoids most of that work but its context is still read on every output step. See README.md, 'Method'.",
+  "method_version": 2,
+  "notes": "Assumptions, not measurements: no provider publishes energy per token. Each value says where it comes from ('basis'); README.md, 'Where each number comes from', explains them and works an example through. Energy per token is for the servers (IT energy); PUE adds the data centre's overhead.",
   "energy_wh_per_token": {
-    "output":       { "low": 0.0002,    "central": 0.001,     "high": 0.003 },
-    "input":        { "low": 0.00001,   "central": 0.00005,   "high": 0.0003 },
-    "cache_write":  { "low": 0.0000125, "central": 0.0000625, "high": 0.000375 },
-    "cache_read":   { "low": 0.000001,  "central": 0.000005,  "high": 0.00003 }
+    "output": { "low": 0.0002, "central": 0.0006, "high": 0.003,
+      "basis": "central: Epoch AI 2025 (GPT-4o taken as 100B active parameters, H100s at 10% utilisation drawing 70% of a 1,500 W peak per GPU): about 0.3 Wh for 500 output tokens, i.e. 0.0006 Wh per token. low: efficient serving (Google 2025 reports 0.24 Wh for a whole median Gemini prompt, overheads included); high: larger models, older hardware or lower utilisation (5x central). low and high are judgment." },
+    "input": { "low": 0.00005, "central": 0.0002, "high": 0.0004,
+      "basis": "Fresh input (prefill). central: Epoch AI 2025, a 10k-token input with 500 output tokens about 2.4 Wh, minus the 0.3 Wh of the output: 0.0002 Wh per input token. high: Epoch's 100k-token input, about 40 Wh: 0.0004 Wh per token (prefill grows faster than linearly with length). low: short inputs, better utilisation (judgment)." },
+    "cache_write": { "low": 0.0000625, "central": 0.00025, "high": 0.0005,
+      "basis": "Input processed and written to the prompt cache: input x 1.25, the ratio of Anthropic's prices for cache writes and input (a price ratio, not a measured energy)." },
+    "cache_read": { "low": 0.000001, "central": 0.000005, "high": 0.00003,
+      "basis": "Judgment, no published figure. A cached context skips prefill but is read from GPU memory at every output step. Order of magnitude (a 70B-class model with grouped-query attention keeps ~330 kB per token of context; a 270k-token context read at each of ~900 output steps): the memory reads alone, at ~4 pJ per bit, give ~3e-6 Wh per cached token; the GPUs' whole power while those reads take give ~2e-5 Wh. Models that compress their cache would be lower. The least known value, and in coding sessions (95-99 % of tokens are cache reads) the one that matters most." }
   },
-  "pue": { "low": 1.1, "central": 1.15, "high": 1.4,
-    "note": "Data-centre overhead (cooling, power conversion) on top of the servers' energy. Large cloud providers report about 1.1-1.2; the industry average is higher." },
+  "pue": { "low": 1.09, "central": 1.17, "high": 1.54,
+    "basis": "Power usage effectiveness: data-centre energy / server energy. low: Google's fleet, trailing twelve months, 2025 (1.09). central: Microsoft's US data centres, as used by Li et al. 2025, Table 1 (1.17). high: global average of the Uptime Institute's 2025 survey (1.54). Epoch's per-GPU power already includes some overhead, so the central case counts a little of it twice." },
   "water_l_per_kwh": {
-    "onsite":  { "low": 0.1, "central": 0.3, "high": 1.0,
-      "note": "Water consumed for cooling at the data centre (WUE). Depends heavily on climate and cooling design." },
-    "offsite": { "low": 0.5, "central": 2.0, "high": 4.0,
-      "note": "Water consumed to generate the electricity (thermal and hydro plants). Depends on the grid mix." }
+    "onsite": { "low": 0.01, "central": 0.55, "high": 1.63,
+      "basis": "Water consumed for cooling, per kWh of SERVER energy (WUE). Li et al., Making AI Less 'Thirsty', arXiv 2304.03271 v5 (2025), Table 1 (Microsoft's reported WUE): central the US average 0.55, high Arizona 1.63, low the Nordic sites 0.01." },
+    "offsite": { "low": 1.3, "central": 3.14, "high": 4.96,
+      "basis": "Water consumed generating the electricity, per kWh drawn by the DATA CENTRE (EWIF). Li et al. 2025, Table 1: central the US average 3.14, low Texas 1.29, high Arizona 4.96 (hydro-heavy grids reach 9.5: Washington). Li et al. call 3.14 conservative (4.35 is reported elsewhere for the US)." }
   },
   "model_scale": {
     "note": "Optional factors by model name (shell-style patterns, first match wins), e.g. {\"*haiku*\": 0.3}. Empty by default: there is no public per-model data, so every model gets the same coefficients."

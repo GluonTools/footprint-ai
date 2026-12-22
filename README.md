@@ -11,31 +11,32 @@ One Python file, no dependencies.
 
 ```
 $ python3 footprint_ai.py ~/code/myrepo --compare FRA,World
-footprint-ai 0.1.0 · method v1 · coefficients d53cd28901a9
-9,572 replies, 2026-11-24 to 2026-12-22
+footprint-ai 0.2.0 · method v2 · coefficients db379fa81fe6
+9,690 replies, 2026-11-24 to 2026-12-22
 
 Tokens
-  fresh input               19,958
-  cache writes          29,708,787
-  cache reads        2,602,031,324
-  output                 8,772,133
-  total              2,640,532,202
+  fresh input               20,212
+  cache writes          29,920,384
+  cache reads        2,625,459,956
+  output                 8,887,243
+  total              2,664,287,795
 
 Estimate (grid: United States 2025, 384 g CO2/kWh)
                        low     central        high
-  energy kWh           5.2        27.2         162
-  CO2 kg               2.0        10.5        62.2
-  water L              3.1        62.5         809
-  CO2 kg              0.22         1.1         6.7   if on France's grid (41 g, 2025)
-  CO2 kg               2.4        12.5        74.1   if on World's grid (458 g, 2025)
+  energy kWh           6.8        30.4         185
+  CO2 kg               2.6        11.7        71.3
+  water L              9.0         110       1,116
+  CO2 kg              0.28         1.3         7.7   if on France's grid (41 g, 2025)
+  CO2 kg               3.1        13.9        85.0   if on World's grid (458 g, 2025)
 
 Central case, roughly
-  62.0 km in an average petrol car
-  3,513 km by high-speed train in France (TGV)
-  0.21 (1 in 5) one-way flights Paris–London, one passenger (≈350 km)
-  274 kettles of 1 L boiled
-  39.2 washing-machine loads at 40 °C
-  1.1 showers of about 8 minutes
+  68.6 km in an average petrol car
+  5,073 km by high-speed train in France (TGV)
+  0.22 (1 in 4) one-way flights Paris–London, one passenger (≈344 km)
+  304 kettles of 1 L boiled
+  55.2 washing-machine cycles (their electricity)
+  11.5 minutes under a standard shower head
+  1.4 baths
   ...
 ```
 
@@ -185,40 +186,74 @@ The same check anywhere else: `python3 footprint_ai.py --from-ledger --update --
 
 ## Method
 
-1. **Tokens.** Claude Code writes every session to
-   `~/.claude/projects/<the project's path, with / as ->/*.jsonl` (subagents in
-   subfolders). Each reply records its usage: fresh input, input written to the
-   prompt cache, input read from the cache, and output. A reply spans several
-   lines repeating the same usage, so replies are counted once by message id.
-   These counts are exact.
-2. **Energy.** `energy = Σ tokens × Wh per token (by kind) × PUE`.
-   - **Wh per token is an assumption.** No provider publishes it, and it depends on
-     the model, the hardware, the batch size and the context length. The ranges in
-     `coefficients.json` are set so that a short chat (≈1,000 input, 500 output tokens)
-     costs 0.1–1.8 Wh (≈0.55 Wh central). That brackets the published per-prompt figures:
-     Google's 0.24 Wh for a median Gemini text prompt (2025) and Epoch AI's ≈0.3 Wh for a
-     typical GPT-4o query (2025).
-   - **The token kinds differ a lot.** Output is generated one token at a time and costs
-     the most. Fresh input is processed in parallel, far cheaper per token. Cached input
-     skips most of that, but the context is still read on every output step.
-   - **Why cache reads matter in coding sessions.** An agent re-reads its whole context
-     at each step, so cache reads are usually 95–99 % of the tokens. Their small
-     per-token cost then dominates the total, and it is the least known number here.
-   - **PUE** is the data centre's overhead: 1.1 / 1.15 / 1.4.
-3. **CO₂.** `energy × the grid's carbon intensity`, from Our World in Data (from
-   Ember and the Energy Institute), for the country and year chosen. Where the
-   provider's data centres are, and what they buy (renewable contracts), is not
-   public. So the default is the US grid, and `--compare` shows the spread.
-   Embodied emissions (making the chips and buildings) are not included.
-4. **Water.** `energy × (on-site + off-site litres per kWh)`.
-   - **On-site:** cooling at the data centre, 0.1 / 0.3 / 1.0 L/kWh.
-   - **Off-site:** water consumed to generate the electricity, 0.5 / 2 / 4 L/kWh.
-   - These are literature ranges (e.g. Li et al., *Making AI Less "Thirsty"*, 2023), not
-     Our World in Data figures.
+### The formulas
 
-**Low, central and high** use the low, central or high value of every assumption
-at once. So the range is wide on purpose: about 30× from low to high. Read the
-range, not the central figure alone.
+For each scenario (low, central, high), with the tokens of each kind counted:
+
+```
+server energy (Wh)  = Σ over kinds  tokens × Wh per token
+energy (kWh)        = server energy × PUE / 1000
+CO₂e (kg)           = energy × grid intensity (g/kWh) / 1000
+water (L)           = server energy / 1000 × on-site L/kWh  +  energy × off-site L/kWh
+an everyday thing   = the amount it is compared with ÷ its "per"
+```
+
+- **Tokens** come from Claude Code's session files,
+  `~/.claude/projects/<the project's path, with / as ->/*.jsonl` (subagents in
+  subfolders). Each reply records its fresh input, the input written to the
+  prompt cache, the input read from the cache, and its output. A reply spans
+  several lines repeating the same usage, so replies are counted once by message
+  id. **These counts are exact.**
+- **Grid intensity** is Our World in Data's (from Ember and the Energy
+  Institute), for the country and year chosen. Where the provider's data centres
+  are, and what electricity they buy, is not public: the default is the US grid,
+  and `--compare` shows the spread.
+- **Water** follows Li et al.: cooling water is counted per kWh the servers use,
+  the power plants' water per kWh the data centre draws (servers and overhead).
+- **Low / central / high** take the low, central or high value of every
+  assumption at once, so the range is wide on purpose (about 30× from low to high).
+  Read the range, not the central figure alone.
+
+### Where each number comes from
+
+Every value is in `coefficients.json`, with its basis written beside it.
+
+| Number | low | central | high | Where it comes from |
+|---|---|---|---|---|
+| Output, Wh per token | 0.0002 | 0.0006 | 0.003 | **central:** Epoch AI (2025) estimates ≈ 0.3 Wh for a typical GPT-4o reply of 500 output tokens (100B active parameters, H100 GPUs at 10 % utilisation drawing 70 % of 1,500 W): 0.0006 Wh per token. **low/high:** judgment: more efficient serving (Google reports 0.24 Wh for a whole median Gemini prompt, 2025), or larger models and older hardware (5× central). |
+| Fresh input, Wh per token | 0.00005 | 0.0002 | 0.0004 | **central:** Epoch AI: a 10k-token input with a 500-token reply ≈ 2.4 Wh; minus the reply's 0.3 Wh, 0.0002 Wh per input token. **high:** Epoch's 100k-token input, ≈ 40 Wh: 0.0004 Wh per token (reading an input costs more than linearly with its length). **low:** judgment. |
+| Cache write, Wh per token | 0.0000625 | 0.00025 | 0.0005 | Fresh input × 1.25: the ratio of Anthropic's prices for cache writes and input. **A price ratio, not a measured energy.** |
+| Cache read, Wh per token | 0.000001 | 0.000005 | 0.00003 | **Judgment: nothing is published.** A cached context skips the input cost above, but it is still read from GPU memory at every output step. An order of magnitude: a 70B-class model keeps ≈ 330 kB per token of context; read at each of ≈ 900 output steps per reply, at ≈ 4 pJ per bit, that is ≈ 3 × 10⁻⁶ Wh per cached token for the reads alone, ≈ 2 × 10⁻⁵ Wh counting the GPUs' whole power while they happen. Models that compress their cache would use less. |
+| PUE | 1.09 | 1.17 | 1.54 | **low:** Google's fleet, 2025. **central:** Microsoft's US data centres (as used by Li et al., Table 1). **high:** the global average in the Uptime Institute's 2025 survey. Epoch's power per GPU already includes some overhead, so the central case counts a little of it twice. |
+| On-site water, L per server kWh | 0.01 | 0.55 | 1.63 | Li et al. (2025), Table 1, Microsoft's reported cooling water: Nordic sites, the US average, Arizona. |
+| Off-site water, L per kWh | 1.3 | 3.14 | 4.96 | Li et al., Table 1, water consumed by the power plants: Texas, the US average, Arizona (hydro-heavy grids reach 9.5; Li et al. call 3.14 conservative). |
+| Grid, g CO₂e per kWh | | 384 | | Our World in Data, the chosen country and year (default: United States, latest year). |
+
+**Checks against published per-prompt figures.** A short chat (1,000 input,
+500 output tokens) comes out at 0.16 / 0.59 / 2.9 Wh. That range contains
+Google's 0.24 Wh for a median Gemini prompt and Epoch's ≈ 0.3 Wh for a typical
+GPT-4o query (a test keeps it so).
+
+**What matters most.** In coding sessions an agent re-reads its whole context at
+each step, so 95–99 % of the tokens are cache reads. Their per-token value is the
+least known number here, and it drives about half of the total.
+
+### A worked example
+
+The tokens of a month building one app (GluonSlides, to 2026-12-22), central case:
+
+| Kind | Tokens | × Wh per token | = kWh |
+|---|---|---|---|
+| fresh input | 20,202 | 0.0002 | 0.004 |
+| cache writes | 29,915,921 | 0.00025 | 7.48 |
+| cache reads | 2,624,825,949 | 0.000005 | 13.12 |
+| output | 8,885,647 | 0.0006 | 5.33 |
+| **servers** | | | **25.94** |
+
+- Energy: 25.94 kWh × PUE 1.17 = **30.3 kWh**.
+- CO₂e on the US grid: 30.3 kWh × 384.4 g/kWh = **11.7 kg**.
+- Water: 25.94 × 0.55 L (cooling) + 30.3 × 3.14 L (power plants) = 14.3 + 95.3 = **110 L**.
+- So, for example: 11.7 kg ÷ 0.17 kg/km = 69 km by petrol car; 30.3 kWh ÷ 0.1 kWh = 303 kettles; 110 L ÷ 80 L = 1.4 baths.
 
 ## Comparing results
 
@@ -235,13 +270,27 @@ public per-model data.
 
 ## Everyday comparisons
 
-The report and `SUMMARY.md` translate the numbers into things people know: km by
-car or train, flights, kettles boiled, phone charges, washing-machine loads,
-showers, baths. They are in `equivalents.json`, each with its value and source
-(rounded, typical European figures: a sense of scale, not a measurement). Add or
-change them freely: they are kept apart from `coefficients.json`, so they don't
-change the estimate or its hash. Each says what it is compared with (`kg_co2`,
-`kwh` or `water_l`) and how much one unit takes (`per`).
+The report and `SUMMARY.md` translate the numbers into things people know. They
+are in `equivalents.json`, each with its value and its source (checked
+2026-12-22). They give a sense of scale, not a measurement.
+
+| Compared with | One of them takes | Source |
+|---|---|---|
+| km in an average petrol car | 0.17 kg CO₂e | DEFRA 2022 conversion factors (170 g/km), via [Our World in Data](https://ourworldindata.org/grapher/carbon-footprint-travel-mode) |
+| km by TGV (France) | 0.0023 kg CO₂e | ADEME Base Empreinte, via [impactco2.fr](https://impactco2.fr) (2.3 g per passenger-km) |
+| one-way flight Paris–London, one passenger | 52 kg CO₂e | DEFRA 2022 short-haul, with high-altitude warming: 151 g per passenger-km × 344 km |
+| one-way flight Paris–New York, one passenger | 860 kg CO₂e | DEFRA 2022 long-haul, with high-altitude warming: 148 g per passenger-km × 5,840 km |
+| kettle of 1 L boiled | 0.1 kWh | physics: 4.186 kJ/(kg·K) × 85 K = 356 kJ |
+| smartphone charge | 0.019 kWh | [US EPA, greenhouse gas equivalencies](https://www.epa.gov/energy/greenhouse-gas-equivalencies-calculator-calculations-and-references) |
+| washing-machine cycle (electricity) | 0.55 kWh | [European Commission](https://energy-efficient-products.ec.europa.eu/product-list/washing-machines_en): 96 kWh a year, 174 cycles a year (2020) |
+| km in an electric car | 0.191 kWh | [EV Database](https://ev-database.org/cheatsheet/energy-consumption-electric-car), real-world average |
+| minute under a standard shower head | 9.5 L | [US EPA WaterSense](https://www.epa.gov/watersense/showerheads): 2.5 gallons a minute |
+| washing-machine cycle (water) | 36 L | European Commission, as above (2020) |
+| bath | 80 L | [Waterwise](https://www.waterwise.org.uk/how-to-save-water/) |
+
+Add or change them freely: they are kept apart from `coefficients.json`, so they
+don't change the estimate or its hash. Each says what it is compared with
+(`kg_co2`, `kwh` or `water_l`), how much one takes (`per`), and its `source`.
 
 ## Limits
 
@@ -251,11 +300,12 @@ change the estimate or its hash. Each says what it is compared with (`kg_co2`,
 
 ## Sources
 
-- Google, *Measuring the environmental impact of delivering AI at Google scale* (2025): median Gemini Apps text prompt 0.24 Wh, 0.03 g CO₂e, 0.26 mL water.
-- Epoch AI, *How much energy does ChatGPT use?* (2025): ≈0.3 Wh per typical GPT-4o query.
-- Our World in Data, *Carbon intensity of electricity generation* (data from Ember and the Energy Institute): https://ourworldindata.org/grapher/carbon-intensity-electricity
-- Comparisons: UK DESNZ/DEFRA *Greenhouse gas reporting: conversion factors* (2024), ADEME *Base Empreinte*, EU energy labels (sources per line in `equivalents.json`).
-- P. Li, J. Yang, M. A. Islam, S. Ren, *Making AI Less "Thirsty": Uncovering and Addressing the Secret Water Footprint of AI Models* (2023).
+- J. You, Epoch AI, [*How much energy does ChatGPT use?*](https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use) (2025-02-07): ≈ 0.3 Wh per typical GPT-4o query (500 output tokens); ≈ 2.4 Wh with a 10k-token input, ≈ 40 Wh with 100k.
+- Google, [*Measuring the environmental impact of AI inference*](https://cloud.google.com/blog/products/infrastructure/measuring-the-environmental-impact-of-ai-inference) (2025-08-21): median Gemini Apps text prompt 0.24 Wh, 0.03 g CO₂e, 0.26 mL water.
+- P. Li, J. Yang, M. A. Islam, S. Ren, [*Making AI Less "Thirsty": Uncovering and Addressing the Secret Water Footprint of AI Models*](https://arxiv.org/abs/2304.03271), arXiv 2304.03271 v5 (2025): Table 1 (PUE, on-site WUE and off-site EWIF by location).
+- Google, [data centre efficiency](https://datacenters.google/efficiency/): fleet PUE 1.09 (2025); Uptime Institute, *Global Data Center Survey 2025*: average PUE 1.54 (as cited there).
+- Our World in Data, [*Carbon intensity of electricity generation*](https://ourworldindata.org/grapher/carbon-intensity-electricity) (data from Ember and the Energy Institute).
+- Everyday comparisons: the table above and `equivalents.json`.
 
 ## Tests
 

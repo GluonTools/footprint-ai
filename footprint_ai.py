@@ -36,7 +36,7 @@ import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 OWID_URL = ("https://ourworldindata.org/grapher/carbon-intensity-electricity.csv"
             "?v=1&csvType=full&useColumnShortNames=true")
@@ -218,7 +218,8 @@ def estimate(replies: list[dict], coef: dict, grid_g_per_kwh: float) -> dict:
     for s in SCENARIOS:
         it_wh = sum(r[k] * e[k][s] * model_scale(coef, r["model"]) for r in replies for k in TOKEN_KINDS)
         kwh = it_wh * coef["pue"][s] / 1000
-        water = kwh * (coef["water_l_per_kwh"]["onsite"][s] + coef["water_l_per_kwh"]["offsite"][s])
+        # cooling water per kWh of server energy (WUE), the power plants' per kWh drawn by the data centre (EWIF)
+        water = it_wh / 1000 * coef["water_l_per_kwh"]["onsite"][s] + kwh * coef["water_l_per_kwh"]["offsite"][s]
         out[s] = {"kwh": kwh, "kg_co2": kwh * grid_g_per_kwh / 1000, "water_l": water}
     return out
 
@@ -450,7 +451,7 @@ def summary_md(res: dict, grid: dict, est: dict, ledger: dict, extra: list[dict]
             lines.append(f"| {kind} | {e['label']} | "
                          + " | ".join((f"**{how_many(res[k][e['of']] / e['per'])}**" if k == "central"
                                        else how_many(res[k][e['of']] / e['per'])) for k in SCENARIOS) + " |")
-        lines += ["", "Rounded, typical European values, to give a sense of scale: each one's source is in "
+        lines += ["", "Typical values from public sources, to give a sense of scale, not a measurement: each one's source is in "
                   f"[equivalents.json]({REPO_URL}/blob/main/equivalents.json).", ""]
     lines += [
         "## How it was counted",
@@ -460,6 +461,9 @@ def summary_md(res: dict, grid: dict, est: dict, ledger: dict, extra: list[dict]
     if manual:
         lines.append(f"- Plus {len(manual)} entr{'y' if len(manual) == 1 else 'ies'} added by hand")
     lines += [
+        "- Energy = tokens × Wh per token (by kind: output, input, cache writes, cache reads) × the data centre's PUE; "
+        "CO₂e = energy × the grid's intensity; water = cooling water + the power plants' water. "
+        f"Every number, its source and a worked example: [footprint-ai's method]({REPO_URL}#method).",
         f"- Method v{est.get('method_version')}, coefficients {est.get('coefficients_sha256_12')}, updated {est.get('date')}",
         f"- Computed by [footprint-ai]({REPO_URL}) from `.footprint-ai/ledger.json` (no prompts, code or paths are kept).",
         "",
@@ -581,7 +585,7 @@ def fmt_n(x: float) -> str:
 
 def how_many(x: float) -> str:
     """How many of an everyday thing: below one, also as "1 in N" (0.21 (1 in 5))."""
-    return f"{fmt_n(x)} (1 in {round(1 / x):,})" if 0 < x < 0.95 else fmt_n(x)
+    return f"{fmt_n(x)} (1 in {round(1 / x):,})" if 0 < x < 0.67 else fmt_n(x)
 
 
 def report(res: dict, grid: dict, coef: dict, coef_hash: str, replies: list[dict], extra: list[dict], by: str | None) -> str:

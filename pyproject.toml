@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "footprint-ai"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tokens an AI coding assistant used on a repository, and an estimate of the energy, CO2 and water behind them"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
