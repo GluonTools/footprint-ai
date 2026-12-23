@@ -363,9 +363,20 @@ don't change the estimate or its hash. Each says what it is compared with
 
 ## Limits
 
-- Only Claude Code's local session files: not claude.ai, the API used directly, or other assistants.
+- Only Claude Code's local session files: not claude.ai, the API used directly, or other assistants (see the [roadmap](#roadmap)).
 - Sessions deleted before they reached a ledger, or never on a machine that runs it, are not counted. With the ledger, each person's sessions are added as they run it. Sessions outside the tracked repositories are in the total only while Claude Code keeps them.
 - The energy per token is the weak link; the token counts are exact.
+
+## Roadmap
+
+Wanted eventually, not started:
+
+- **Other AI providers, not only Claude.** Each assistant that keeps token counts on your machine would get its own reader; the ledger, the estimate and the app stay the same. To solve for each one:
+  - what it records, and whether it says which folder a session was about;
+  - its own energy assumptions where there are published figures (the current ones are not specific to a model: `model_scale` in `coefficients.json` is where they would go).
+- **Cloud sessions, if it turns out to be possible.** Sessions that ran on a provider's servers leave no file here, so they would have to be asked for. It depends on the provider offering the token counts, and on a way to tell which repository a session belongs to. It would be off by default, since it means signing in and one more network access, and it would ask only for counts, never conversations.
+
+Until then, usage from elsewhere can be added by hand, under `"manual"` in the [ledger](#keep-it-in-your-repository).
 
 ## Sources
 
