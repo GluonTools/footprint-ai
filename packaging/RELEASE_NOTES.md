@@ -8,6 +8,14 @@ It adds the app to the app menu, and the `footprint-ai` command. On other
 systems the command runs from a clone:
 [see the README](https://github.com/GluonTools/footprint-ai#run-it).
 
+## New in 0.3.1
+
+- The app says when a repository's GitHub check is pinned to another version
+  than its commit hook runs, and one button updates both.
+- The ledger says which version wrote it. From this version on, a check that is
+  older than the files it reads says to update the check first.
+- The `v1` tag of the GitHub check moves to each release by itself.
+
 ## New in 0.3.0
 
 - A window with all your repositories: the total, each one's numbers, and both

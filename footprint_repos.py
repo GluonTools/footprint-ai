@@ -205,9 +205,125 @@ def hook_state(copy_path: str | None) -> str | None:
     return "other" if m and tuple(map(int, m.groups())) >= tuple(map(int, core.__version__.split("."))) else "old"
 
 
+# ---------- the GitHub check ----------
+#
+# A workflow of the repository may run the check (uses: GluonTools/footprint-ai@…). With a tag that moves (v1) or
+# a branch there is nothing to do. Pinned to a commit or a release, it stays behind when the hook is updated.
+
+CHECK_USE = re.compile(r"""^([ \t]*(?:-[ \t]+)?uses:[ \t]*(['"]?)GluonTools/footprint-ai@)([^\s'"#]+)(\2)([ \t]*\#[^\r\n]*)?""", re.M | re.I)
+CHECK_FILES = ("action.yml", "footprint_ai.py", "coefficients.json")  # what the check runs
+CHECK_SAYS = {"old": ("Old check", "Its GitHub check is pinned to an older version of footprint-ai"),
+              "other": ("Other check", "Its GitHub check is pinned to another commit of footprint-ai than this copy's")}
+
+
+def own_commit() -> str | None:
+    """The commit this copy is, if GitHub has it: written in the package when built, else asked to git in a clone."""
+    try:
+        said = (core.HERE / "commit").read_text(encoding="utf-8").strip()
+        return said if re.fullmatch(r"[0-9a-f]{40}", said) else None
+    except OSError:
+        pass
+    if not (core.HERE / ".git").exists():  # not a clone (it may be installed inside another repository)
+        return None
+    urls = (core.git_out(core.HERE, "config", "--get-regexp", r"^remote\..*\.url$") or "").splitlines()
+    ours = [u.split(" ", 1)[0][len("remote."):-len(".url")] for u in urls if re.search(r"[/:]GluonTools/footprint-ai(\.git)?/?$", u, re.I)]
+    on = (core.git_out(core.HERE, "for-each-ref", "--contains", "HEAD", "--format=%(refname)", "refs/remotes") or "").splitlines()
+    if not any(ref.startswith(f"refs/remotes/{name}/") for ref in on for name in ours):
+        return None  # not pushed: a workflow could not find it
+    return (core.git_out(core.HERE, "rev-parse", "HEAD") or "").strip() or None
+
+
+def workflows(repo: Path) -> list[tuple[Path, str]]:
+    """The repository's workflows that run the check, with their text (its line ends as they are)."""
+    out = []
+    folder = repo / ".github" / "workflows"
+    for path in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
+        try:
+            with open(path, encoding="utf-8", newline="") as f:
+                text = f.read()
+        except (OSError, ValueError):
+            continue
+        if CHECK_USE.search(text):
+            out.append((path, text))
+    return out
+
+
+def check_state(use: re.Match, commit: str | None) -> str | None:
+    """What to say about the version a workflow's line names: None (this one, a newer one, one that moves by
+    itself, or it can't be told), or a key of CHECK_SAYS."""
+    ref, mine = use[3], core.version_parts(core.__version__)
+    if commit is None:
+        return None
+    tag = core.version_parts(ref)
+    if tag:
+        return "old" if tag < mine else None
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", ref) or commit.startswith(ref.lower()):
+        return None
+    if (core.HERE / ".git").exists():
+        def git(*args):  # whether it succeeds
+            return core.git_out(core.HERE, *args) is not None
+        if git("merge-base", "--is-ancestor", commit, ref) or git("diff", "--quiet", ref, commit, "--", *CHECK_FILES):
+            return None  # newer than this copy, or the same check
+        if git("merge-base", "--is-ancestor", ref, commit):
+            return "old"
+    said = noted_version(use)
+    return "other" if said is None or said == mine else "old" if said < mine else None
+
+
+def noted_version(use: re.Match) -> tuple | None:
+    """The version in the comment after a pinned commit (@<sha>  # v0.3.0)."""
+    m = re.search(r"\bv?\d+\.\d+\.\d+\b", use[5] or "")
+    return core.version_parts(m[0]) if m else None
+
+
+def github_check(repo: Path) -> dict:
+    """{ check: the versions its workflows name (None without a check), check_state: a key of CHECK_SAYS or None }"""
+    uses = [u for _, text in workflows(repo) for u in CHECK_USE.finditer(text)]
+    if not uses:
+        return {"check": None, "check_state": None}
+    commit = own_commit()
+    states = [check_state(u, commit) for u in uses]
+    names = [u[3][:7] if re.fullmatch(r"[0-9a-fA-F]{40}", u[3]) else u[3] for u in uses]
+    return {"check": ", ".join(dict.fromkeys(names)), "check_state": next((s for s in CHECK_SAYS if s in states), None)}
+
+
+def point_check_here(repo: Path) -> list[Path]:
+    """The workflows pinned to an older or other version are pinned to this copy's commit. The files changed (not committed)."""
+    commit, changed = own_commit(), []
+
+    def pinned(use: re.Match) -> str:
+        if not check_state(use, commit):
+            return use[0]
+        note, now = use[5] or "", f"v{core.__version__}"
+        note = re.sub(r"\bv?\d+\.\d+\.\d+\b", now, note, count=1) if noted_version(use) else note or f"  # {now}"
+        return use[1] + commit + use[4] + note
+
+    for path, text in workflows(repo):
+        new = CHECK_USE.sub(pinned, text)
+        if new != text:
+            core.write_whole(path, new)
+            changed.append(path)
+    return changed
+
+
+def point_here(repo: Path) -> str:
+    """The repository's hook and GitHub check both run this copy's version. What was done, in words."""
+    if merging(repo):
+        sys.exit(f"{repo.name}: a merge or rebase is in progress: finish it first")
+    hook = bool(hook_state(core.hook_copy(repo)))
+    if hook:
+        core.point_hook_here(repo)
+    files = point_check_here(repo)
+    said = [f"{repo.name}'s hook now runs this copy"] if hook else []
+    if files:
+        said.append(f"{repo.name}'s GitHub check is now this version: commit " + ", ".join(str(p.relative_to(repo)) for p in files))
+    return "; ".join(said) or f"{repo.name}: nothing to change"
+
+
 def tracked_row(repo: Path, m: Method) -> tuple[dict, dict | None]:
     row = {"path": str(repo), "name": repo.name, "tracked": True, "repository": True, "res": nothing(m), "models": {},
-           "pending": 0, "counted": None, "machines": 0, "manual": 0, "hook": False, "hook_copy": None, "hook_state": None, "uncommitted": False, "error": None}
+           "pending": 0, "counted": None, "machines": 0, "manual": 0, "hook": False, "hook_copy": None, "hook_state": None,
+           "check": None, "check_state": None, "uncommitted": False, "error": None}
     if not (repo / ".git").exists():
         row["error"] = "Not found: moved, deleted or on a disk that isn't connected"
         return row, None
@@ -222,6 +338,7 @@ def tracked_row(repo: Path, m: Method) -> tuple[dict, dict | None]:
                manual=len(ledger.get("manual") or []), hook=bool(core.hook_text(repo)), hook_copy=core.hook_copy(repo),
                uncommitted=bool((core.git_out(repo, "status", "--porcelain", "--", core.LEDGER_DIR) or "").strip()))
     row["hook_state"] = hook_state(row["hook_copy"])
+    row.update(github_check(repo))
     return row, c
 
 
@@ -337,6 +454,7 @@ def print_overview(o: dict) -> None:
         notes = [r["error"]] if r["error"] else [n for n in (
             f"{r['pending']:,} replies to add" if r["pending"] else "", "" if r["hook"] else "no hook",
             HOOK_SAYS[r["hook_state"]][0].lower() if r["hook_state"] else "",
+            CHECK_SAYS[r["check_state"]][0].lower() if r["check_state"] else "",
             "not committed" if r["uncommitted"] else "") if n]
         print(line(r["name"], r["res"], "; ".join(notes)))
     if not o["tracked"]:

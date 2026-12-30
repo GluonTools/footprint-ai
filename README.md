@@ -206,6 +206,8 @@ python3 footprint_window.py
 Opening it updates the tracked repositories; turn that off with **Update When Opened** in the menu.
 A repository whose commit hook runs another copy of footprint-ai (a clone, before you installed the package) has a warning in the list: **Old hook**, **Hook broken** (that copy is gone) or **Other hook** (not older, but not this one). Its page has an **Update hook** button, which makes it run this one.
 
+It does the same for the [GitHub check](#in-ci-tests-releases-pushes): **Old check** or **Other check** says that a workflow is pinned to another commit or release than this copy's, and the button (**Update check**, or **Update hook and check** for both) pins it to this one. You commit the change. A workflow that uses `v1` needs none.
+
 Once a day, the app asks GitHub for the number of the latest version, and says when there is a newer one. It sends nothing about you
 and installs nothing. Turn it off with **Check for New Versions** in the menu.
 
@@ -229,13 +231,15 @@ jobs:
       - uses: GluonTools/footprint-ai@v1
 ```
 
-`v1` is a tag that moves forward with each compatible release, so the workflow doesn't need changing. To run only code you have looked at, pin a commit instead (`@<sha>`) and move it yourself.
+`v1` is a tag that moves forward with each release, so the workflow doesn't need changing. To run only code you have looked at, pin a commit instead (`@<sha>`) and move it yourself, or with the app's **Update check**.
 
 It checks the numbers, not the wording, so a newer footprint-ai writing the summary differently doesn't fail it:
 
 - the ledger's counts add up to the total it was estimated for, and the energy, CO₂e and water follow from them (if it was estimated with other coefficients than the check's, it says so and skips this);
 - the badge and `SUMMARY.md` were made for that same total (each has its token count in a comment);
 - the README has its block (unless the ledger was written with `--no-readme`).
+
+The ledger says which version of footprint-ai wrote it. A check that is older and finds something wrong says so, and to update the check first.
 
 The same check anywhere else: `python3 footprint_ai.py --from-ledger --update --check .` (exit 1 when out of date).
 
@@ -396,7 +400,8 @@ python3 packaging/build_deb.py --check   # build the .deb in dist/, and open wha
 ```
 
 To release: change the version in `pyproject.toml` and `footprint_ai.py`, and the notes in `packaging/RELEASE_NOTES.md`, then push a
-tag such as `v0.3.0`. The `v1` tag is another thing, the check's: move it only when the check changes.
+tag such as `v0.3.0`. The `v1` tag, the one the GitHub check is used by, then moves to it by itself (not for a pre-release such as
+`v0.4.0-rc1`). A release that would break the workflows that use `v1` needs a `v2`: change the tag in `release.yml` first.
 
 ## Licence
 

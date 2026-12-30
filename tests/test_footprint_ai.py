@@ -236,8 +236,27 @@ class Ledger(Sessions):
             code, said = changed(path, change)
             self.assertEqual(code, 1, path)
             self.assertIn("out of date", said)
+        # an older check doesn't blame the files
+        self.assertEqual(json.loads(ledger.read_text())["version"], tf.__version__)
+        code, said = changed(ledger, in_ledger(lambda d: (d.update(version="99.0.0"), d["manual"].append({"output": 5}))))
+        self.assertEqual(code, 1)
+        self.assertIn("older than the 99.0.0 that wrote these files", said)
+        self.assertNotIn("out of date", said)
+        self.assertEqual(changed(ledger, in_ledger(lambda d: d.update(version="99.0.0")))[0], 0)
         summary.unlink()
         self.assertEqual(check()[0], 1)
+
+    def test_the_version_changes_only_with_the_files(self):
+        repo = self.make_repo()
+        self.cli(str(repo), "--update")
+        lp = repo / ".footprint-ai" / "ledger.json"
+        lp.write_text(lp.read_text().replace(f'"version": "{tf.__version__}"', '"version": "0.0.1"'))
+        before = lp.read_text()
+        self.cli(str(repo), "--update")
+        self.assertEqual(lp.read_text(), before)
+        (lp.parent / "badge.svg").write_text("older drawing")
+        self.cli(str(repo), "--update")
+        self.assertEqual(json.loads(lp.read_text())["version"], tf.__version__)
 
     def test_check_knows_the_readme_was_left_alone_and_counts_new_replies_here(self):
         repo = self.make_repo()

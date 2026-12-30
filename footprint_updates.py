@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import time
 import urllib.error
 import urllib.request
@@ -45,10 +44,7 @@ def change(**values) -> dict:
     return data
 
 
-def parts(text) -> tuple | None:
-    """(1, 2, 3) for "1.2.3" or "v1.2.3"; None for anything else (the check's v1 tag is not a release)."""
-    found = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})", text) if isinstance(text, str) else None
-    return tuple(map(int, found.groups())) if found else None
+parts = core.version_parts
 
 
 def newer(data: dict, current: str = core.__version__) -> str | None:

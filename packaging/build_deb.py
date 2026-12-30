@@ -45,12 +45,28 @@ def write(path: Path, text: str, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
+def commit() -> str | None:
+    """The commit packaged, for the app to pin a repository's GitHub check to it. None if GitHub doesn't have these files."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True).stdout.strip()
+    if git("status", "--porcelain", "--", *FILES, "action.yml"):
+        return None
+    if os.environ.get("GITHUB_EVENT_NAME") == "push":  # a shallow checkout, without the branch it is on
+        return git("rev-parse", "HEAD") or None
+    sys.path.insert(0, str(ROOT))
+    import footprint_repos
+    return footprint_repos.own_commit()
+
+
 def build() -> Path:
     tree = ROOT / "build" / "deb"
     shutil.rmtree(tree, ignore_errors=True)
     home = tree / "usr" / "lib" / PACKAGE
     for name in FILES:  # beside each other: a commit hook runs /usr/lib/footprint-ai/footprint_ai.py
         write(home / name, (ROOT / name).read_text(encoding="utf-8"))
+    packaged = commit()
+    if packaged:
+        write(home / "commit", packaged + "\n")
     for command, module in COMMANDS.items():
         # -I: only the system's packages and ours, never what pip left in the user's home
         write(tree / "usr" / "bin" / command, f"""#!/usr/bin/python3 -I

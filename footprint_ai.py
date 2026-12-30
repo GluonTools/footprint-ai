@@ -36,7 +36,7 @@ import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 OWID_URL = ("https://ourworldindata.org/grapher/carbon-intensity-electricity.csv"
             "?v=1&csvType=full&useColumnShortNames=true")
@@ -264,6 +264,18 @@ def empty_ledger(detail: str = "summary") -> dict:
                      "\"digest\" chains the hashes of what it counted. Written by footprint-ai: " + REPO_URL + ". " + MANUAL_HELP}
 
 
+def version_parts(text) -> tuple | None:
+    """(1, 2, 3) for "1.2.3" or "v1.2.3"; None for anything else (the check's v1 tag is not a release)."""
+    found = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})", text) if isinstance(text, str) else None
+    return tuple(map(int, found.groups())) if found else None
+
+
+def written_by_newer(ledger: dict) -> str | None:
+    """The footprint-ai version that wrote the ledger, if newer than this one (None too when it doesn't say)."""
+    theirs = version_parts(ledger.get("version"))
+    return ledger["version"] if theirs and theirs > version_parts(__version__) else None
+
+
 def ledger_detail(ledger: dict) -> str:
     if ledger.get("sessions"):
         return "sessions"
@@ -283,7 +295,7 @@ def load_ledger(path: Path, detail: str | None = None) -> dict:
         sys.exit(f"{path} keeps its counts by {'session' if have == 'sessions' else 'machine'} (detail: {have}); "
                  f"it can't change to '{detail}' (start a new ledger with --ledger to do that).")
     base = empty_ledger(detail or have)
-    base.update({k: v for k, v in data.items() if k in ("sessions", "machines", "manual", "estimate", "about", "extra", "readme")})
+    base.update({k: v for k, v in data.items() if k in ("version", "sessions", "machines", "manual", "estimate", "about", "extra", "readme")})
     return base
 
 
@@ -543,6 +555,11 @@ def write_whole(path: Path, text: str) -> None:
         raise
 
 
+def ledger_text(ledger: dict) -> str:
+    first = {k: ledger[k] for k in ("schema", "tool", "version") if k in ledger}
+    return json.dumps({**first, **ledger}, indent=1, ensure_ascii=False) + "\n"
+
+
 def write_outputs(repo: Path, ledger_path: Path, ledger: dict, res: dict, grid: dict, coef: dict, coef_hash: str,
                   readme: bool = True) -> tuple[list[Path], list[Path]]:
     """The ledger, badge, summary and README block written where their text differs. (all of them, the ones that changed)."""
@@ -567,11 +584,14 @@ def write_outputs(repo: Path, ledger_path: Path, ledger: dict, res: dict, grid: 
         files.append(path)
         changed.append(path)
 
-    put(ledger_path, json.dumps(ledger, indent=1, ensure_ascii=False) + "\n")
-    badge = ledger_path.parent / "badge.svg"
-    put(badge, badge_svg("AI footprint", f"~{short(res['central']['kg_co2'])} kg CO₂e · {short(res['tokens_total'])} tokens", res["tokens_total"]))
-    summary = ledger_path.parent / "SUMMARY.md"
-    put(summary, summary_md(res, grid, est, ledger))
+    badge, summary = ledger_path.parent / "badge.svg", ledger_path.parent / "SUMMARY.md"
+    texts = {ledger_path: ledger_text(ledger), summary: summary_md(res, grid, est, ledger),
+             badge: badge_svg("AI footprint", f"~{short(res['central']['kg_co2'])} kg CO₂e · {short(res['tokens_total'])} tokens", res["tokens_total"])}
+    if any(not p.exists() or p.read_text(encoding="utf-8") != text for p, text in texts.items()):
+        ledger["version"] = __version__  # who wrote these files; a newer version alone is no reason to write them again
+        texts[ledger_path] = ledger_text(ledger)
+    for path, text in texts.items():
+        put(path, text)
     page = find_readme(repo)
     if page and readme:
         try:
@@ -786,7 +806,10 @@ def merge_driver(base: str, ours: str, theirs: str, path: str) -> int:
                 a["manual"].append(entry)
         if ((b.get("estimate") or {}).get("tokens_total") or 0) > ((a.get("estimate") or {}).get("tokens_total") or 0):
             a["estimate"] = b["estimate"]
-        Path(ours).write_text(json.dumps(a, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+            a.pop("version", None)  # it goes with the estimate, badge and summary kept
+            if "version" in b:
+                a["version"] = b["version"]
+        Path(ours).write_text(ledger_text(a), encoding="utf-8")
         return 0
     count = lambda t: int(m.group(1)) if (m := TOKENS_MARK.search(t)) else -1
     if count(a_text) < 0 and count(b_text) < 0:
@@ -958,7 +981,11 @@ def main(argv: list[str] | None = None) -> int:
             for text in notes if not a.quiet else []:
                 print(f"footprint-ai: {text}")
             if wrong:
-                print("footprint-ai: out of date (run footprint-ai --update locally and commit):\n  " + "\n  ".join(wrong), file=sys.stderr)
+                newer = written_by_newer(ledger)
+                say = (f"this check is version {__version__}, older than the {newer} that wrote these files, so they may be fine. Update the "
+                       "check first (in a GitHub workflow, the commit or tag after \"footprint-ai@\"). What it found"
+                       if newer else "out of date (run footprint-ai --update locally and commit)")
+                print(f"footprint-ai: {say}:\n  " + "\n  ".join(wrong), file=sys.stderr)
                 return 1
             if not a.quiet:
                 print("footprint-ai: the ledger, badge, summary and README agree.")

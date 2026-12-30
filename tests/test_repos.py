@@ -263,6 +263,82 @@ class Hooks(Base):
         self.assertEqual(tf.hook_copy(a), str(Path(tf.__file__).resolve()))
 
 
+class Check(Base):
+    """The version a repository's workflow pins, kept the same as the hook's."""
+    mine, old = "a" * 40, "b" * 40
+
+    def setUp(self):
+        super().setUp()
+        here = self.root / "installed"  # as the package: its commit in a file, no git
+        here.mkdir()
+        (here / "commit").write_text(self.mine + "\n")
+        for name in ("coefficients.json", "equivalents.json"):
+            (here / name).write_bytes((tf.HERE / name).read_bytes())
+        for p in (mock.patch.object(tf, "HERE", here), mock.patch.object(tf, "__version__", "0.5.0")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.a = self.repo("a")
+        self.file = self.a / ".github" / "workflows" / "footprint.yml"
+        self.file.parent.mkdir(parents=True)
+
+    def state(self, use):
+        self.file.write_text(f"    steps:\n      - uses: actions/checkout@v4\n      - uses: {use}\n")
+        return fr.github_check(self.a)["check_state"]
+
+    def test_what_is_said(self):
+        name = "GluonTools/footprint-ai"
+        self.assertEqual(fr.github_check(self.a), {"check": None, "check_state": None})
+        for use, said in ((f"{name}@v1", None), (f"{name}@main", None), (f"{name}@{self.mine}", None), (f"{name}@{self.mine[:8]}", None),
+                          (f"{name}@{self.old}", "other"), (f"{name}@{self.old} # v0.4.0", "old"), (f"{name}@{self.old} # v0.6.0", None),
+                          (f"{name}@v0.4.0", "old"), (f"{name}@v0.5.0", None), (f"{name}@v0.6.0", None), (f"'{name}@{self.old}'", "other"),
+                          (f"someone/else@{self.old}", None)):
+            self.assertEqual(self.state(use), said, use)
+        (tf.HERE / "commit").unlink()  # it can't be told what this copy is
+        self.assertIsNone(self.state(f"{name}@{self.old}"))
+
+    def test_only_the_pin_changes(self):
+        text = ("# uses: GluonTools/footprint-ai@{0}\r\nsteps:\r\n  - uses: actions/checkout@{0}  # v0.1.0\r\n"
+                "  - uses: GluonTools/footprint-ai@{1}{2}\r\n    with: {{path: x}}\r\n")
+        for note, after in (("", "  # v0.5.0"), ("  # v0.4.0", "  # v0.5.0"), (" # looked at", " # looked at")):
+            self.file.write_bytes(text.format(self.old, self.old, note).encode())
+            self.assertIn("commit .github/workflows/footprint.yml", fr.point_here(self.a))
+            self.assertEqual(self.file.read_bytes().decode(), text.format(self.old, self.mine, after))
+        self.assertIn("nothing to change", fr.point_here(self.a))
+
+    def test_hook_and_check_together(self):
+        fr.track(self.a)
+        hook = self.a / ".git" / "hooks" / "pre-commit"
+        hook.write_text(tf.HOOK.format(cmd="python3 /gone/footprint_ai.py", extra="", branch=""))
+        self.state(f"GluonTools/footprint-ai@{self.old}")
+        self.assertIn("other check", self.run_main("--overview", "--grid", 300)[1])
+        fr.point_here(self.a)
+        row = fr.overview(self.m())["tracked"][0]
+        self.assertEqual((row["hook_state"], row["check_state"], row["check"]), (None, None, self.mine[:7]))
+
+    def test_in_a_clone_git_knows_which_is_newer(self):
+        tool = self.root / "tool"
+        tool.mkdir()
+        self.git(tool, "init", "-q", "-b", "main")
+
+        def commit(name, text):
+            (tool / name).write_text(text)
+            self.git(tool, "add", ".")
+            self.git(tool, "commit", "-q", "-m", text)
+            return self.git(tool, "rev-parse", "HEAD").strip()
+
+        first, second, third = commit("footprint_ai.py", "1"), commit("footprint_ai.py", "2"), commit("README.md", "3")
+        name = "GluonTools/footprint-ai"
+        with mock.patch.object(tf, "HERE", tool):
+            self.assertIsNone(fr.own_commit())  # not pushed
+            self.git(tool, "remote", "add", "origin", f"https://github.com/{name}.git")
+            self.git(tool, "update-ref", "refs/remotes/origin/main", third)
+            self.assertEqual(fr.own_commit(), third)
+            self.assertEqual(self.state(f"{name}@{first}"), "old")
+            self.assertIsNone(self.state(f"{name}@{second}"))  # the same check
+            self.git(tool, "checkout", "-q", first)
+            self.assertIsNone(self.state(f"{name}@{third}"))  # newer than this copy
+
+
 class Updates(Base):
     def test_versions(self):
         self.assertIsNone(fu.parts("v1"))  # the check's tag
@@ -305,7 +381,19 @@ class Updates(Base):
 class TheWindow(Base):
     def test_open_track_update_stop(self):
         import footprint_window as fw
-        from gi.repository import GLib
+        from gi.repository import GLib, Gtk
+
+        def find_button(widget, label):
+            if isinstance(widget, Gtk.Button) and widget.get_label() == label:
+                return widget
+            child = widget.get_first_child()
+            while child:
+                found = find_button(child, label)
+                if found:
+                    return found
+                child = child.get_next_sibling()
+            return None
+
         a, b = self.repo("a & <b>"), self.repo("b")
         self.say(a, "m1", 100)
         self.say(b, "m2", 10)
@@ -335,6 +423,18 @@ class TheWindow(Base):
             w.change(lambda: w.install_hook(str(b)))  # a second time: refused, and said
             yield
             self.assertIn("exists already", w.banner.get_title())
+            flow = b / ".github" / "workflows" / "footprint.yml"
+            flow.parent.mkdir(parents=True)
+            flow.write_text("steps:\n  - uses: GluonTools/footprint-ai@v0.0.1\n")
+            with mock.patch.object(fr, "own_commit", return_value="a" * 40):
+                w.refresh()
+                yield
+                button = find_button(w.details, "Update check")
+                self.assertIsNotNone(button)
+                button.emit("clicked")
+                yield
+                self.assertIn("@" + "a" * 40, flow.read_text())
+                self.assertIsNone(find_button(w.details, "Update check"))
             w.stop_tracking(str(b))
             yield
             self.assertEqual((len(w.data["tracked"]), w.shown), (1, None))

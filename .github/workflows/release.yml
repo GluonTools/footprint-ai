@@ -6,6 +6,7 @@
 #     -> builds and tests, then publishes on the GitHub Releases page.
 #     A tag with a suffix (v0.3.0-rc1) makes a pre-release, for testing.
 #     The tag must match the version in pyproject.toml.
+#     Then v1, the tag the GitHub check is used by, moves to it (not for a pre-release).
 #   Run by hand             Actions -> Release builds -> Run workflow
 #     -> only builds and tests; download from the run's page (no Release).
 name: Release builds
@@ -106,3 +107,24 @@ jobs:
           body_path: packaging/RELEASE_NOTES.md
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: downloads/*
+
+  move-v1:
+    name: Move v1 to the release
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: move-v1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0          # to know which is newer
+      - name: Forward only
+        run: |
+          git fetch --force origin "+refs/tags/v1:refs/tags/v1"
+          if git merge-base --is-ancestor v1 HEAD; then
+            git push --force origin "HEAD^{commit}:refs/tags/v1"
+          else
+            echo "::warning::v1 left where it is: $GITHUB_REF_NAME does not come after it"
+          fi

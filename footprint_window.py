@@ -403,6 +403,11 @@ class Window(Adw.ApplicationWindow):
                 c = chip(f"⚠ {text}", "warn")
                 c.set_tooltip_text(f"{meaning}:\n{home_path(r['hook_copy'])}\nOpen the repository to change it")
                 row.add_suffix(c)
+            if r["check_state"]:
+                text, meaning = repos.CHECK_SAYS[r["check_state"]]
+                c = chip(f"⚠ {text}", "warn")
+                c.set_tooltip_text(f"{meaning}: {r['check']}\nOpen the repository to change it")
+                row.add_suffix(c)
             if r["pending"]:
                 row.add_suffix(chip(f"{r['pending']:,} new", "new"))
             if r["uncommitted"]:
@@ -467,12 +472,25 @@ class Window(Adw.ApplicationWindow):
                 text, meaning = repos.HOOK_SAYS[r["hook_state"]]
                 hook.set_subtitle(f"{meaning}: {home_path(r['hook_copy'])}")
                 hook.add_suffix(chip(f"⚠ {text}", "warn"))
-                b = Gtk.Button(label="Update hook", valign=Gtk.Align.CENTER,
-                               tooltip_text=f"Make it run this copy: {home_path(here)}")
-                b.connect("clicked", lambda *_: self.change(
-                    lambda: core.point_hook_here(Path(path)) or f"{Path(path).name}'s hook now runs this copy"))
+                both = " and check" if r["check_state"] else ""
+                b = Gtk.Button(label=f"Update hook{both}", valign=Gtk.Align.CENTER,
+                               tooltip_text=f"Make it run this copy: {home_path(here)}" + (
+                                   "\nand pin the GitHub check to the same version" if both else ""))
+                b.connect("clicked", lambda *_: self.change(lambda: repos.point_here(Path(path))))
                 hook.add_suffix(b)
             state.add(hook)
+            if r["check"]:
+                check = text_row("GitHub check", r["check"], "The version of footprint-ai its workflow runs")
+                if r["check_state"]:
+                    text, meaning = repos.CHECK_SAYS[r["check_state"]]
+                    check.set_subtitle(meaning)
+                    check.add_suffix(chip(f"⚠ {text}", "warn"))
+                    if not r["hook_state"]:  # else the hook's button does both
+                        b = Gtk.Button(label="Update check", valign=Gtk.Align.CENTER,
+                                       tooltip_text="Pin its workflow to this copy's commit (you commit the change)")
+                        b.connect("clicked", lambda *_: self.change(lambda: repos.point_here(Path(path))))
+                        check.add_suffix(b)
+                state.add(check)
             counted = plural(r["machines"], "machine", "machines") if r["machines"] else "sessions"
             if r["manual"]:
                 counted += f", {plural(r['manual'], 'entry', 'entries')} by hand"
