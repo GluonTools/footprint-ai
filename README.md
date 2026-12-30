@@ -375,9 +375,22 @@ don't change the estimate or its hash. Each says what it is compared with
 
 Wanted eventually, not started:
 
-- **Other AI providers, not only Claude.** Each assistant that keeps token counts on your machine would get its own reader; the ledger, the estimate and the app stay the same. To solve for each one:
-  - what it records, and whether it says which folder a session was about;
-  - its own energy assumptions where there are published figures (the current ones are not specific to a model: `model_scale` in `coefficients.json` is where they would go).
+- **Other AI providers, not only Claude (planned for 0.4.0).** What matters is the tool, not the company behind the model: each assistant that keeps token counts on your machine would get its own reader. The formats below come from other projects' documentation, and have to be checked against real files first.
+
+  | Usage | Possible? | What is known |
+  |---|---|---|
+  | OpenAI, through Codex CLI | yes, first | `~/.codex/sessions/**/rollout-*.jsonl` (or `CODEX_HOME`): [token counts](https://tokenuse.app/docs/development/tools/codex/), and the folder of each session |
+  | DeepSeek and others, through OpenCode | yes, second | `~/.local/share/opencode/opencode.db` (SQLite): one reader for many providers, but its [tables changed](https://github.com/robinebers/openusage/pull/1243) between versions 1 and 2 |
+  | Gemini CLI, Copilot CLI and others | probably | [ccusage](https://ccusage.com/guide/) reads about 20 tools |
+  | Chat websites, the APIs used directly | by hand only | no known local record that says which repository it was for |
+
+  To solve:
+  - **What was already counted.** A summary ledger keeps one "counted through" date per machine. Each tool needs its own, or its sessions from before that date would be skipped.
+  - **The same kinds of tokens.** Codex includes the cached tokens in its input: they have to be taken out. OpenCode gives reasoning apart from output: it has to be added.
+  - **Nothing counted twice.** Codex repeats counts within a session, and a forked session may contain its parent's; OpenCode can keep the same message in both its old and new tables.
+  - **Which repository.** From the folder each session says it ran in, as the files aren't sorted by project.
+  - **Privacy, as now.** Only counts, models, dates and folders are read into the results, databases are opened read-only, and a test checks that the conversation never comes out.
+  - **Energy.** The coefficients are the same for every model, so totals would be useful but comparing providers would not. Where there are published figures for a model, they would go in `model_scale` in `coefficients.json`.
 - **Cloud sessions, if it turns out to be possible.** Sessions that ran on a provider's servers leave no file here, so they would have to be asked for. It depends on the provider offering the token counts, and on a way to tell which repository a session belongs to. It would be off by default, since it means signing in and one more network access, and it would ask only for counts, never conversations.
 
 Until then, usage from elsewhere can be added by hand, under `"manual"` in the [ledger](#keep-it-in-your-repository).
